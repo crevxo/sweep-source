@@ -12,6 +12,9 @@ struct ScanItem: Identifiable, Hashable {
     var permanentDelete: Bool = false
     /// The one copy of a duplicate set that is kept. Never selectable, never deleted.
     var isKeeper: Bool = false
+    /// Additional paths this row stands for. A curated leftover set is several folders shown
+    /// as one app, so `size` covers all of them and all of them must go together.
+    var extraURLs: [URL] = []
 }
 
 /// A group of items shown as one collapsible row.

@@ -14,6 +14,7 @@ cp .build/release/Sweep "$APP/Contents/MacOS/Sweep"
 
 echo "==> privileged worker"
 cp Resources/sweep-privileged.sh "$APP/Contents/Resources/sweep-privileged.sh"
+cp Resources/cask-leftovers.json "$APP/Contents/Resources/cask-leftovers.json"
 chmod +x "$APP/Contents/Resources/sweep-privileged.sh"
 
 echo "==> icon"

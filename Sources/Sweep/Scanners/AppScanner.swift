@@ -87,8 +87,12 @@ enum AppScanner {
     }
 
     /// Everywhere an app is known to stash things under ~/Library.
+    ///
+    /// Two sources: Homebrew's curated per-app list where it has one, plus the naming
+    /// conventions below for everything else. The curated list catches the paths guessing
+    /// misses — cookies, shared file lists, helper caches under different names.
     static func supportFiles(name: String, bundleID: String?) -> [URL] {
-        var found: [URL] = []
+        var found: [URL] = CaskCatalog.leftovers(forAppNamed: name + ".app")
         var keys: [String] = [name]
         if let bundleID { keys.append(bundleID) }
 

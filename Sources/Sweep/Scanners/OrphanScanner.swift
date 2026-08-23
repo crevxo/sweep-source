@@ -61,6 +61,9 @@ enum OrphanScanner {
         progress("Looking for orphaned files", 0.4)
         var orphans = findOrphans(installed: installed)
 
+        progress("Checking known app leftovers", 0.6)
+        let caskOrphans = findCaskOrphans(installedAppNames: installedAppFileNames())
+
         progress("Checking tool data", 0.7)
         let abandoned = findAbandonedToolData(installedApps: appNames)
 
@@ -76,6 +79,14 @@ enum OrphanScanner {
                 icon: "shippingbox.and.arrow.backward.fill",
                 note: "Files whose app is gone, untouched for a month.",
                 items: Array(orphans.prefix(200))
+            ))
+        }
+        if !caskOrphans.isEmpty {
+            groups.append(ScanGroup(
+                name: "Leftovers From Known Apps",
+                icon: "checkmark.seal.fill",
+                note: "Matched against Homebrew's curated list — these belong to apps you no longer have.",
+                items: caskOrphans
             ))
         }
         if !abandoned.isEmpty {
@@ -228,6 +239,54 @@ enum OrphanScanner {
             return component.prefix(1).uppercased() + component.dropFirst()
         }
         return parts[1].prefix(1).uppercased() + parts[1].dropFirst()
+    }
+
+    // MARK: - Curated leftovers
+
+    private static func installedAppFileNames() -> Set<String> {
+        Set(installedAppPaths().map { $0.lastPathComponent })
+    }
+
+    /// Walks the curated catalogue rather than the filesystem: for every app Homebrew knows
+    /// about that is NOT installed here, check whether its known leftovers are still present.
+    /// Far more confident than name-matching, because the paths are hand-verified.
+    private static func findCaskOrphans(installedAppNames: Set<String>) -> [ScanItem] {
+        guard CaskCatalog.isLoaded else { return [] }
+        let cutoff = Date().addingTimeInterval(-staleDays * 86_400)
+        var found: [ScanItem] = []
+        var seen = Set<String>()
+
+        for appName in CaskCatalog.allAppNames where !installedAppNames.contains(appName) {
+            let leftovers = CaskCatalog.leftovers(forAppNamed: appName)
+            guard !leftovers.isEmpty else { continue }
+
+            var total: Int64 = 0
+            var newest: Date?
+            var paths: [URL] = []
+
+            for url in leftovers where !SafetyList.isProtected(url) && seen.insert(url.path).inserted {
+                let size = FileUtils.size(of: url, deadline: Date().addingTimeInterval(2))
+                guard size > 0 else { continue }
+                total += size
+                paths.append(url)
+                if let modified = FileUtils.lastModified(url) {
+                    newest = max(newest ?? modified, modified)
+                }
+            }
+
+            guard total > 0, let newest, newest < cutoff, let first = paths.first else { continue }
+
+            let display = appName.replacingOccurrences(of: ".app", with: "")
+            found.append(ScanItem(
+                name: display,
+                url: first,
+                size: total,
+                detail: "\(display) is not installed  ·  \(paths.count) leftover path\(paths.count == 1 ? "" : "s")",
+                selected: false,
+                extraURLs: Array(paths.dropFirst())
+            ))
+        }
+        return found.sorted { $0.size > $1.size }
     }
 
     // MARK: - Abandoned tool data

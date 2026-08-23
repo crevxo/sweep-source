@@ -436,9 +436,16 @@ final class AppModel {
                         PerformanceScanner.unloadAgent(at: item.url)
                     }
 
-                    let ok = item.permanentDelete
+                    // A row can stand for several paths; they all go, or the reported size lies.
+                    var ok = item.permanentDelete
                         ? FileUtils.deleteOutright(item.url)
                         : FileUtils.moveToTrash(item.url)
+                    for extra in item.extraURLs where !SafetyList.isProtected(extra) {
+                        let extraOK = item.permanentDelete
+                            ? FileUtils.deleteOutright(extra)
+                            : FileUtils.moveToTrash(extra)
+                        ok = ok || extraOK
+                    }
                     if ok {
                         freed += item.size
                         removed += 1
