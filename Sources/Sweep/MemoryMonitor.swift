@@ -78,7 +78,9 @@ final class MemoryMonitor {
         didSet { UserDefaults.standard.set(thresholdGB, forKey: Self.thresholdKey) }
     }
 
-    var threshold: Int64 { Int64(thresholdGB) * 1024 * 1024 * 1024 }
+    /// Clamped because this comes from UserDefaults, where a stale or hand-edited value
+    /// would otherwise overflow the multiplication.
+    var threshold: Int64 { Int64(min(max(thresholdGB, 1), 1024)) * 1024 * 1024 * 1024 }
 
     private var timer: Timer?
     /// The first refresh happens while the app is still launching, when a panel cannot be shown.

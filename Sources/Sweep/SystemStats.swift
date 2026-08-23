@@ -211,12 +211,24 @@ final class SystemStats {
         if let previous = previousNet {
             let seconds = now.timeIntervalSince(previous.at)
             if seconds > 0.2 {
-                // Counters wrap and interfaces come and go, so ignore negative deltas.
-                downloadRate = Int64(max(0, Double(inBytes &- previous.inBytes) / seconds))
-                uploadRate = Int64(max(0, Double(outBytes &- previous.outBytes) / seconds))
+                // These counters reset when the machine wakes or an interface disappears, so
+                // the new total can be lower than the old one. Wrapping subtraction would turn
+                // that into a number near UInt64.max rather than something negative, which is
+                // why clamping the result afterwards never caught it.
+                downloadRate = rate(from: previous.inBytes, to: inBytes, over: seconds)
+                uploadRate = rate(from: previous.outBytes, to: outBytes, over: seconds)
             }
         }
         previousNet = (inBytes, outBytes, now)
+    }
+
+    /// Bytes per second between two counter readings, or zero if the counter went backwards.
+    private func rate(from previous: UInt64, to current: UInt64, over seconds: TimeInterval) -> Int64 {
+        guard current >= previous, seconds > 0 else { return 0 }
+        let value = Double(current - previous) / seconds
+        guard value.isFinite, value > 0 else { return 0 }
+        // Converting a Double larger than Int64.max is a runtime trap, not an overflow.
+        return Int64(min(value, Double(Int64.max / 2)))
     }
 }
 
