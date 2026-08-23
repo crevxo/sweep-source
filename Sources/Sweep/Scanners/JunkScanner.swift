@@ -1,0 +1,347 @@
+import Foundation
+
+/// Where a group's items come from.
+enum JunkSource {
+    /// Every immediate child of the folder becomes its own item.
+    case childrenOf(URL)
+    /// The folder (or file) itself is a single item.
+    case single(URL)
+    /// Files under the folder older than `days` and bigger than `minSize`.
+    case olderThan(URL, days: Int, minSize: Int64)
+    /// Interrupted browser downloads, which are dead weight the moment they stop.
+    case partialDownloads(URL)
+    /// Files directly inside a folder whose extension is one of these.
+    case matchingExtensions(URL, [String])
+}
+
+struct JunkRule {
+    var name: String
+    var icon: String
+    var note: String?
+    var sources: [JunkSource]
+    /// Whether the items start out ticked. Anything the user might actually want back starts off.
+    var onByDefault: Bool
+    var permanentDelete: Bool = false
+}
+
+enum JunkScanner {
+    private static var h: URL { FileUtils.home }
+
+    /// How long any one rule gets before the scan moves on without it.
+    static let perRuleBudget: TimeInterval = 8
+
+    /// Chromium browsers keep several cache folders per profile, and profiles are named
+    /// "Default", "Profile 1" and so on — so the profile folders have to be discovered.
+    static var browserCacheSources: [URL] {
+        let chromiumRoots = [
+            "Library/Application Support/Google/Chrome",
+            "Library/Application Support/Microsoft Edge",
+            "Library/Application Support/BraveSoftware/Brave-Browser",
+            "Library/Application Support/Arc/User Data",
+            "Library/Application Support/Chromium"
+        ]
+        let cacheFolders = ["Cache", "Code Cache", "GPUCache", "DawnGraphiteCache",
+                            "DawnWebGPUCache", "Service Worker/CacheStorage"]
+
+        var found: [URL] = []
+        for root in chromiumRoots {
+            let base = FileUtils.home.appending(path: root)
+            guard FileUtils.exists(base) else { continue }
+            let profiles = FileUtils.children(of: base, includeHidden: false).filter { url in
+                let name = url.lastPathComponent
+                return name == "Default" || name.hasPrefix("Profile ") || name == "Guest Profile"
+            }
+            for profile in profiles {
+                found += cacheFolders.map { profile.appending(path: $0) }
+            }
+        }
+
+        // Firefox keeps its cache outside Application Support entirely.
+        let firefox = FileUtils.home.appending(path: "Library/Caches/Firefox/Profiles")
+        if FileUtils.exists(firefox) {
+            found += FileUtils.children(of: firefox, includeHidden: false)
+        }
+        return found.filter { FileUtils.exists($0) }
+    }
+
+    /// Quick Look's cache lives in the per-user temporary directory, not under ~/Library.
+    static var quickLookSources: [URL] {
+        guard let cacheDir = ProcessInfo.processInfo.environment["TMPDIR"]
+                .map({ URL(fileURLWithPath: $0).deletingLastPathComponent() }) else { return [] }
+        let candidate = cacheDir.appending(path: "C/com.apple.QuickLook.thumbnailcache")
+        return FileUtils.exists(candidate) ? [candidate] : []
+    }
+
+    /// Interrupted-download suffixes. Broken Downloads claims these, so Old Downloads must not,
+    /// or the same file gets counted twice and the second delete silently fails.
+    static let partialDownloadExtensions: Set<String> = [
+        "crdownload", "part", "download", "opdownload", "partial"
+    ]
+
+    static var rules: [JunkRule] {
+        [
+            JunkRule(
+                name: "User Cache Files",
+                icon: "arrow.triangle.2.circlepath",
+                note: "Apps rebuild these automatically.",
+                sources: [.childrenOf(h.appending(path: "Library/Caches"))],
+                onByDefault: true
+            ),
+            JunkRule(
+                name: "Application Logs",
+                icon: "doc.text.fill",
+                note: "Diagnostic text. Nothing here affects how an app runs.",
+                sources: [
+                    .childrenOf(h.appending(path: "Library/Logs")),
+                    .childrenOf(h.appending(path: "Library/Application Support/CrashReporter"))
+                ],
+                onByDefault: true
+            ),
+            JunkRule(
+                name: "Xcode Junk",
+                icon: "hammer.fill",
+                note: "Build products. Xcode regenerates them on the next build.",
+                sources: [
+                    .childrenOf(h.appending(path: "Library/Developer/Xcode/DerivedData")),
+                    .childrenOf(h.appending(path: "Library/Developer/Xcode/iOS DeviceSupport")),
+                    .childrenOf(h.appending(path: "Library/Developer/Xcode/watchOS DeviceSupport")),
+                    .childrenOf(h.appending(path: "Library/Developer/CoreSimulator/Caches")),
+                    .single(h.appending(path: "Library/Developer/Xcode/Archives"))
+                ],
+                onByDefault: true
+            ),
+            JunkRule(
+                name: "Developer Caches",
+                icon: "chevron.left.forwardslash.chevron.right",
+                note: "Package manager caches. They refill on the next install.",
+                sources: [
+                    .single(h.appending(path: ".npm/_cacache")),
+                    .childrenOf(h.appending(path: ".cache")),
+                    .single(h.appending(path: ".gradle/caches")),
+                    .single(h.appending(path: ".bun/install/cache")),
+                    .single(h.appending(path: ".cargo/registry/cache")),
+                    .single(h.appending(path: ".cocoapods/repos")),
+                    .single(h.appending(path: "Library/pnpm/store"))
+                ],
+                onByDefault: true
+            ),
+            JunkRule(
+                name: "Browser Caches",
+                icon: "globe",
+                note: "Cached pages and images, per browser profile.",
+                sources: browserCacheSources.map { .single($0) },
+                onByDefault: true
+            ),
+            JunkRule(
+                name: "Quick Look Thumbnails",
+                icon: "eye.fill",
+                note: "Preview thumbnails macOS rebuilds on demand.",
+                sources: quickLookSources.map { .single($0) },
+                onByDefault: true
+            ),
+            JunkRule(
+                name: "Saved Application State",
+                icon: "macwindow.on.rectangle",
+                note: "Which windows were open. Apps simply open fresh.",
+                sources: [.childrenOf(h.appending(path: "Library/Saved Application State"))],
+                onByDefault: true
+            ),
+            JunkRule(
+                name: "Mail Attachments",
+                icon: "paperclip",
+                note: "Local copies. They redownload when you open the mail.",
+                sources: [
+                    .childrenOf(h.appending(path: "Library/Containers/com.apple.mail/Data/Library/Mail Downloads")),
+                    .childrenOf(h.appending(path: "Library/Mail Downloads"))
+                ],
+                onByDefault: true
+            ),
+            JunkRule(
+                name: "Broken Downloads",
+                icon: "exclamationmark.triangle.fill",
+                note: "Stopped partway. They can never resume.",
+                sources: [.partialDownloads(h.appending(path: "Downloads"))],
+                onByDefault: true
+            ),
+            JunkRule(
+                name: "Trash Bins",
+                icon: "trash.fill",
+                note: "Permanent — there is nowhere further for these to go.",
+                sources: [.childrenOf(h.appending(path: ".Trash"))],
+                onByDefault: false,
+                permanentDelete: true
+            ),
+            JunkRule(
+                name: "iOS Device Backups",
+                icon: "iphone",
+                note: "Full iPhone or iPad backups. Off by default.",
+                sources: [.childrenOf(h.appending(path: "Library/Application Support/MobileSync/Backup"))],
+                onByDefault: false
+            ),
+            JunkRule(
+                name: "Unused Simulators",
+                icon: "ipad.and.iphone",
+                note: "Several gigabytes each. Off by default.",
+                sources: [.childrenOf(h.appending(path: "Library/Developer/CoreSimulator/Devices"))],
+                onByDefault: false
+            ),
+            JunkRule(
+                name: "Installer Files",
+                icon: "shippingbox.fill",
+                note: "Disk images and packages. Off by default.",
+                sources: [.matchingExtensions(h.appending(path: "Downloads"), ["dmg", "pkg", "iso"])],
+                onByDefault: false
+            ),
+            JunkRule(
+                name: "Docker & VM Images",
+                icon: "cube.box.fill",
+                note: "VM disks. Off by default — holds your images and volumes.",
+                sources: [
+                    .single(h.appending(path: "Library/Containers/com.docker.docker/Data/vms")),
+                    .single(h.appending(path: ".orbstack/data")),
+                    .single(h.appending(path: ".docker/desktop"))
+                ],
+                onByDefault: false
+            ),
+            JunkRule(
+                name: "Offline Media",
+                icon: "play.rectangle.fill",
+                note: "Podcasts, music and shows you chose to save. Off by default.",
+                sources: [
+                    .single(h.appending(path: "Library/Caches/com.apple.podcasts")),
+                    .single(h.appending(path: "Library/Caches/com.apple.TV")),
+                    .single(h.appending(path: "Music/Music/Media/Downloads"))
+                ],
+                onByDefault: false
+            ),
+            JunkRule(
+                name: "Old Downloads",
+                icon: "arrow.down.circle.fill",
+                note: "Untouched for 90+ days and over 10 MB. Off by default.",
+                sources: [.olderThan(h.appending(path: "Downloads"), days: 90, minSize: 10 * 1024 * 1024)],
+                onByDefault: false
+            )
+        ]
+    }
+
+    /// Runs every rule, reporting the group name as each one starts.
+    static func scan(progress: @escaping ProgressReport) async -> [ScanGroup] {
+        await Task.detached(priority: .userInitiated) { runRules(progress: progress) }.value
+    }
+
+    private static func runRules(progress: @escaping ProgressReport) -> [ScanGroup] {
+        var groups: [ScanGroup] = []
+
+        let all = rules
+        for (index, rule) in all.enumerated() {
+            progress(rule.name, Double(index) / Double(all.count))
+            var items: [ScanItem] = []
+            // No single rule may hold the scan up; whatever it has measured by then is used.
+            let deadline = Date().addingTimeInterval(perRuleBudget)
+
+            for source in rule.sources {
+                switch source {
+                case .childrenOf(let dir):
+                    guard FileUtils.exists(dir) else { continue }
+                    let children = SafetyList.filtered(FileUtils.children(of: dir))
+                    let childSizes = FileUtils.sizes(of: children, deadline: deadline)
+                    for (child, size) in zip(children, childSizes) where size > 0 {
+                        items.append(ScanItem(
+                            name: prettyName(child),
+                            url: child,
+                            size: size,
+                            selected: rule.onByDefault,
+                            permanentDelete: rule.permanentDelete
+                        ))
+                    }
+
+                case .single(let dir):
+                    guard FileUtils.exists(dir), !SafetyList.isProtected(dir) else { continue }
+                    let size = FileUtils.size(of: dir, deadline: deadline)
+                    guard size > 0 else { continue }
+                    items.append(ScanItem(
+                        name: prettyName(dir),
+                        url: dir,
+                        size: size,
+                        detail: dir.path(percentEncoded: false).replacingOccurrences(of: h.path(), with: "~/"),
+                        selected: rule.onByDefault,
+                        permanentDelete: rule.permanentDelete
+                    ))
+
+                case .partialDownloads(let dir):
+                    guard FileUtils.exists(dir) else { continue }
+                    for child in SafetyList.filtered(FileUtils.children(of: dir, includeHidden: false)) {
+                        guard partialDownloadExtensions.contains(child.pathExtension.lowercased()) else { continue }
+                        let size = FileUtils.size(of: child)
+                        items.append(ScanItem(
+                            name: child.lastPathComponent,
+                            url: child,
+                            size: size,
+                            detail: "Never finished downloading",
+                            selected: rule.onByDefault
+                        ))
+                    }
+
+                case .matchingExtensions(let dir, let extensions):
+                    guard FileUtils.exists(dir) else { continue }
+                    let wanted = Set(extensions.map { $0.lowercased() })
+                    for child in SafetyList.filtered(FileUtils.children(of: dir, includeHidden: false)) {
+                        guard wanted.contains(child.pathExtension.lowercased()) else { continue }
+                        let size = FileUtils.size(of: child)
+                        guard size > 0 else { continue }
+                        items.append(ScanItem(
+                            name: child.lastPathComponent,
+                            url: child,
+                            size: size,
+                            detail: FileUtils.lastModified(child).map(relativeAge),
+                            selected: rule.onByDefault
+                        ))
+                    }
+
+                case .olderThan(let dir, let days, let minSize):
+                    guard FileUtils.exists(dir) else { continue }
+                    let cutoff = Date().addingTimeInterval(-Double(days) * 86_400)
+                    for child in SafetyList.filtered(FileUtils.children(of: dir, includeHidden: false)) {
+                        guard !partialDownloadExtensions.contains(child.pathExtension.lowercased()) else { continue }
+                        guard let modified = FileUtils.lastModified(child), modified < cutoff else { continue }
+                        let size = FileUtils.size(of: child, deadline: deadline)
+                        guard size >= minSize else { continue }
+                        items.append(ScanItem(
+                            name: child.lastPathComponent,
+                            url: child,
+                            size: size,
+                            detail: relativeAge(modified),
+                            selected: rule.onByDefault
+                        ))
+                    }
+                }
+            }
+
+            guard !items.isEmpty else { continue }
+            items.sort { $0.size > $1.size }
+            groups.append(ScanGroup(name: rule.name, icon: rule.icon, note: rule.note, items: items))
+        }
+
+        groups.sort { $0.total > $1.total }
+        return groups
+    }
+
+    private static let reverseDomainPrefixes: Set<Substring> = ["com", "org", "io", "net", "co"]
+
+    /// Turns "com.spotify.client" into "Spotify", so the list reads like English.
+    private static func prettyName(_ url: URL) -> String {
+        let raw = url.lastPathComponent
+        let parts = raw.split(separator: ".")
+        guard parts.count >= 3, reverseDomainPrefixes.contains(parts[0]) else { return raw }
+
+        let vendor = parts[1]
+        guard vendor.count > 2, !vendor.allSatisfy(\.isNumber) else { return raw }
+        return vendor.prefix(1).uppercased() + vendor.dropFirst()
+    }
+
+    private static func relativeAge(_ date: Date) -> String {
+        let days = Calendar.current.dateComponents([.day], from: date, to: Date()).day ?? 0
+        if days > 365 { return "Untouched for over a year" }
+        return "Untouched for \(days) days"
+    }
+}

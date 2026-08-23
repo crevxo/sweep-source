@@ -1,0 +1,454 @@
+import Foundation
+import Observation
+
+@Observable
+@MainActor
+final class AppModel {
+    var section: Section = .smartCare
+
+    let activity = ActivityStore()
+    let memory = MemoryMonitor()
+    let stats = SystemStats()
+    let permissions = Permissions()
+
+    /// Shown once, the first time Sweep is opened.
+    var showingPermissions: Bool = !UserDefaults.standard.bool(forKey: "sweep.onboarded")
+
+    func finishOnboarding() {
+        UserDefaults.standard.set(true, forKey: "sweep.onboarded")
+        showingPermissions = false
+    }
+
+    func reopenPermissions() {
+        permissions.refresh()
+        showingPermissions = true
+    }
+
+    init() {
+        loadMachineName()
+        // Health depends on live CPU and memory, so sampling runs for the whole session
+        // rather than only while a particular view happens to be on screen.
+        stats.onSample = { [weak self] in self?.refreshHealth() }
+        stats.start()
+    }
+
+    /// The marketing name, e.g. "MacBook Air". Apple Silicon Macs report identifiers like
+    /// "Mac15,12" from sysctl, which means nothing to a person, so this asks System Profiler
+    /// for the real name in the background and fills it in when the answer arrives.
+    var machineName: String = "This Mac"
+
+    private func loadMachineName() {
+        Task.detached(priority: .utility) {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/sbin/system_profiler")
+            process.arguments = ["SPHardwareDataType", "-json"]
+            let pipe = Pipe()
+            process.standardOutput = pipe
+            process.standardError = FileHandle.nullDevice
+            guard (try? process.run()) != nil else { return }
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+
+            guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let hardware = (json["SPHardwareDataType"] as? [[String: Any]])?.first,
+                  let name = hardware["machine_name"] as? String,
+                  !name.isEmpty else { return }
+
+            await MainActor.run { self.machineName = name }
+        }
+    }
+
+    /// The menu bar's "Free Up" for memory: quit whatever is holding the most, rather than
+    /// pretending to purge RAM the way most cleaners do.
+    func quitBiggestMemoryUser() {
+        memory.refresh()
+        guard let worst = memory.hogs.first else { return }
+        memory.quit(worst)
+    }
+
+    // Results, one set per kind of scan.
+    var junkGroups: [ScanGroup] = []
+    var clutterGroups: [ScanGroup] = []
+    var duplicateGroups: [ScanGroup] = []
+    /// Smart Care keeps its own combined list so its results do not leak into Cleanup,
+    /// which reads the junk groups directly.
+    var smartGroups: [ScanGroup] = []
+    var performanceGroups: [ScanGroup] = []
+    var maintenance: [MaintenanceTask] = PerformanceScanner.tasks
+    var apps: [AppEntry] = []
+    var spaceNodes: [SpaceNode] = []
+    var spacePath: [URL] = [FileUtils.home]
+
+    var states: [Section: ScanState] = [:]
+
+    /// Set when a clean finishes, which swaps the whole pane for the finish screen.
+    var completion: CleanupSummary? = nil
+
+    var hasFullDiskAccess: Bool = FileUtils.hasFullDiskAccess()
+
+    var health: HealthReport = HealthReport(factors: [])
+
+    func refreshHealth() {
+        freeSpace = FileUtils.freeSpace()
+        health = HealthMonitor.report(
+            freeSpace: freeSpace,
+            totalSpace: totalSpace,
+            memoryPressure: stats.memoryPressure,
+            cpuLoad: stats.cpuLoad,
+            backgroundItems: state(.performance) == .done
+                ? performanceGroups.reduce(0) { $0 + $1.items.count }
+                : nil
+        )
+    }
+
+    var freeSpace: Int64 = FileUtils.freeSpace()
+    var totalSpace: Int64 = FileUtils.totalSpace()
+
+    // MARK: - State helpers
+
+    func state(_ s: Section) -> ScanState { states[s] ?? .idle }
+
+    var currentState: ScanState { state(section) }
+
+    var isScanning: Bool {
+        if case .scanning = currentState { return true }
+        return false
+    }
+
+    /// Groups shown by the current section, if it is a group-based one.
+    var currentGroups: [ScanGroup] {
+        get {
+            switch section {
+            case .smartCare:           return smartGroups
+            case .cleanup:             return junkGroups
+            case .largeFiles:          return clutterGroups
+            case .duplicates:          return duplicateGroups
+            case .performance:         return performanceGroups
+            default:                   return []
+            }
+        }
+        set {
+            switch section {
+            case .smartCare:           smartGroups = newValue
+            case .cleanup:             junkGroups = newValue
+            case .largeFiles:          clutterGroups = newValue
+            case .duplicates:          duplicateGroups = newValue
+            case .performance:         performanceGroups = newValue
+            default: break
+            }
+        }
+    }
+
+    var selectedTotal: Int64 {
+        switch section {
+        case .applications:
+            return apps.filter { selectedApps.contains($0.id) }.reduce(0) { $0 + $1.totalSize }
+        default:
+            return currentGroups.reduce(0) { $0 + $1.selectedTotal }
+        }
+    }
+
+    var foundTotal: Int64 {
+        switch section {
+        case .applications: return apps.reduce(0) { $0 + $1.totalSize }
+        case .spaceLens:    return spaceNodes.reduce(0) { $0 + $1.size }
+        default:            return currentGroups.reduce(0) { $0 + $1.total }
+        }
+    }
+
+    var selectedApps: Set<UUID> = []
+
+    /// What will actually happen to the current selection, so the confirmation can say so
+    /// instead of promising the Trash for things that are about to be erased outright.
+    enum RemovalKind { case trash, permanent, mixed, disable }
+
+    var removalKind: RemovalKind {
+        if section == .performance { return .disable }
+        if section == .applications { return .trash }
+
+        let selected = currentGroups.flatMap { $0.items }.filter(\.selected)
+        guard !selected.isEmpty else { return .trash }
+
+        let permanent = selected.filter(\.permanentDelete).count
+        if permanent == 0 { return .trash }
+        if permanent == selected.count { return .permanent }
+        return .mixed
+    }
+
+    var permanentSelectedTotal: Int64 {
+        currentGroups.flatMap { $0.items }
+            .filter { $0.selected && $0.permanentDelete }
+            .reduce(0) { $0 + $1.size }
+    }
+
+    /// Login items weigh nothing on disk, so the Clean button keys off count, not bytes.
+    var selectedCount: Int {
+        switch section {
+        case .applications: return selectedApps.count
+        default:            return currentGroups.reduce(0) { $0 + $1.items.filter(\.selected).count }
+        }
+    }
+
+    // MARK: - Scanning
+
+    func scan() {
+        let target = section
+        guard target != .activity else { return }
+        completion = nil
+        states[target] = .scanning(ScanTick(label: "Getting started", fraction: 0))
+
+        Task {
+            // Smart Care runs three scans back to back, so each one owns a slice of the bar.
+            func report(_ start: Double = 0, _ span: Double = 1) -> ProgressReport {
+                { [weak self] label, fraction in
+                    Task { @MainActor in
+                        guard let self, case .scanning = self.state(target) else { return }
+                        let overall = fraction < 0 ? -1 : start + fraction * span
+                        self.states[target] = .scanning(ScanTick(label: label, fraction: overall))
+                    }
+                }
+            }
+
+            switch target {
+            case .cleanup:
+                junkGroups = await JunkScanner.scan(progress: report(0.0, 0.7))
+                junkGroups += await OrphanScanner.scan(progress: report(0.7, 0.3))
+
+            case .smartCare:
+                // One pass over everything. Each scanner owns a slice of the progress bar,
+                // sized roughly by how long it actually takes.
+                junkGroups = await JunkScanner.scan(progress: report(0.00, 0.18))
+                junkGroups += await OrphanScanner.scan(progress: report(0.18, 0.10))
+                performanceGroups = await PerformanceScanner.scan(progress: report(0.28, 0.06))
+                apps = await AppScanner.scan(progress: report(0.34, 0.18))
+                duplicateGroups = await DuplicateScanner.scan(progress: report(0.52, 0.26))
+                clutterGroups = await ClutterScanner.scan(progress: report(0.78, 0.22))
+
+                // Junk first because it is what people act on. Duplicates and startup items
+                // arrive unticked here: in a combined scan the Clean button has a much wider
+                // blast radius, and nothing should be removed that the user has not scrolled
+                // down and looked at. Their own sections still pre-select as before.
+                smartGroups = junkGroups + performanceGroups + duplicateGroups.map { group in
+                    var copy = group
+                    for index in copy.items.indices { copy.items[index].selected = false }
+                    copy.expanded = false
+                    return copy
+                }
+
+                states[.cleanup] = .done
+                states[.performance] = .done
+                states[.applications] = .done
+                states[.duplicates] = .done
+                states[.largeFiles] = .done
+
+            case .applications:
+                apps = await AppScanner.scan(progress: report())
+
+            case .largeFiles:
+                clutterGroups = await ClutterScanner.scan(progress: report())
+
+            case .duplicates:
+                duplicateGroups = await DuplicateScanner.scan(progress: report())
+
+            case .performance:
+                performanceGroups = await PerformanceScanner.scan(progress: report())
+
+            case .spaceLens:
+                spaceNodes = await SpaceLensScanner.scan(spacePath.last ?? FileUtils.home, progress: report())
+
+            case .activity:
+                break
+            }
+
+            refreshDiskNumbers()
+            states[target] = .done
+        }
+    }
+
+    func rescanCurrentSection() {
+        states[section] = .idle
+        selectedApps.removeAll()
+        scan()
+    }
+
+    // MARK: - Space Lens navigation
+
+    func descend(into node: SpaceNode) {
+        guard node.isDirectory else { return }
+        spacePath.append(node.url)
+        spaceNodes = []
+        scan()
+    }
+
+    func ascend(to index: Int) {
+        guard index < spacePath.count - 1 else { return }
+        spacePath = Array(spacePath.prefix(index + 1))
+        spaceNodes = []
+        scan()
+    }
+
+    // MARK: - Selection
+
+    func toggleGroup(_ groupID: UUID, on: Bool) {
+        var groups = currentGroups
+        guard let gi = groups.firstIndex(where: { $0.id == groupID }) else { return }
+        // Never let "select all" tick the copy being kept, or a duplicate set would be
+        // deleted in its entirety.
+        for i in groups[gi].items.indices where !groups[gi].items[i].isKeeper {
+            groups[gi].items[i].selected = on
+        }
+        currentGroups = groups
+    }
+
+    func toggleItem(_ groupID: UUID, _ itemID: UUID) {
+        var groups = currentGroups
+        guard let gi = groups.firstIndex(where: { $0.id == groupID }),
+              let ii = groups[gi].items.firstIndex(where: { $0.id == itemID }),
+              !groups[gi].items[ii].isKeeper else { return }
+        groups[gi].items[ii].selected.toggle()
+        currentGroups = groups
+    }
+
+    func toggleExpanded(_ groupID: UUID) {
+        var groups = currentGroups
+        guard let gi = groups.firstIndex(where: { $0.id == groupID }) else { return }
+        groups[gi].expanded.toggle()
+        currentGroups = groups
+    }
+
+    // MARK: - Cleaning
+
+    /// Everything goes to the Trash except the Trash itself, so mistakes stay recoverable.
+    func clean() {
+        var freed: Int64 = 0
+        var removed = 0
+        var blocked = 0
+        var trashed: Int64 = 0
+        let freeBefore = freeSpace
+        var verb = "Cleaned up"
+        var detail = ""
+
+        if section == .applications {
+            verb = "Uninstalled"
+            var leftoverCount = 0
+            for app in apps where selectedApps.contains(app.id) {
+                guard !SafetyList.isProtected(app.url) else { blocked += 1; continue }
+                var ok = FileUtils.moveToTrash(app.url)
+                for leftover in app.leftovers where !SafetyList.isProtected(leftover) {
+                    if FileUtils.moveToTrash(leftover) { leftoverCount += 1; ok = true }
+                }
+                if ok { freed += app.totalSize; trashed += app.totalSize; removed += 1 }
+            }
+            detail = leftoverCount > 0
+                ? "\(removed) app\(removed == 1 ? "" : "s") and \(leftoverCount) leftover file\(leftoverCount == 1 ? "" : "s") they had scattered around your Library."
+                : "\(removed) app\(removed == 1 ? "" : "s") removed."
+            apps.removeAll { selectedApps.contains($0.id) }
+            selectedApps.removeAll()
+        } else {
+            var groups = currentGroups
+            for gi in groups.indices {
+                var survivors: [ScanItem] = []
+                for item in groups[gi].items {
+                    guard item.selected else { survivors.append(item); continue }
+
+                    // Login items are registrations, not files. Their marker URL is not a real
+                    // path, so it must be handled before the safety check treats it as one.
+                    if item.url.path.hasPrefix("/loginitem/") {
+                        PerformanceScanner.removeLoginItem(named: item.name)
+                        removed += 1
+                        continue
+                    }
+
+                    // Checked again here on purpose: a rule added later must not be able
+                    // to route around the safety list by skipping the scan-time filter.
+                    if SafetyList.isProtected(item.url) {
+                        survivors.append(item)
+                        blocked += 1
+                        continue
+                    }
+
+                    // A duplicate set must always leave one copy behind.
+                    if item.isKeeper {
+                        survivors.append(item)
+                        blocked += 1
+                        continue
+                    }
+                    if item.url.path.contains("/LaunchAgents/") {
+                        PerformanceScanner.unloadAgent(at: item.url)
+                    }
+
+                    let ok = item.permanentDelete
+                        ? FileUtils.deleteOutright(item.url)
+                        : FileUtils.moveToTrash(item.url)
+                    if ok {
+                        freed += item.size
+                        removed += 1
+                        if !item.permanentDelete { trashed += item.size }
+                    } else {
+                        survivors.append(item)
+                    }
+                }
+                groups[gi].items = survivors
+            }
+            groups.removeAll { $0.items.isEmpty }
+            currentGroups = groups
+            detail = "\(removed) item\(removed == 1 ? "" : "s") your Mac was keeping for no good reason."
+                + (blocked > 0 ? " \(blocked) protected item\(blocked == 1 ? " was" : "s were") left alone." : "")
+        }
+
+        refreshDiskNumbers()
+        activity.add(bytes: freed, items: removed, kind: activityKind)
+
+        completion = CleanupSummary(
+            freed: freed,
+            itemCount: removed,
+            freeBefore: freeBefore,
+            freeAfter: freeSpace,
+            verb: verb,
+            detail: detail,
+            pendingInTrash: trashed
+        )
+    }
+
+    /// Which bucket this clean counts toward in My Activity.
+    private var activityKind: String {
+        switch section {
+        case .applications: return "Applications"
+        case .largeFiles, .duplicates: return "Personal Files"
+        case .performance:  return "Startup Items"
+        default:            return "System Junk"
+        }
+    }
+
+    func runMaintenance(at index: Int) {
+        guard maintenance.indices.contains(index) else { return }
+        maintenance[index].running = true
+        let task = maintenance[index]
+
+        Task {
+            let ok = await Task.detached(priority: .userInitiated) {
+                PerformanceScanner.run(task)
+            }.value
+            maintenance[index].running = false
+            maintenance[index].finished = ok
+        }
+    }
+
+    /// Used by the finish screen so the reclaimed space becomes real.
+    func emptyTrash() {
+        let freed = FileUtils.emptyTrash()
+        refreshDiskNumbers()
+        if var summary = completion {
+            summary.pendingInTrash = 0
+            summary.freeAfter = freeSpace
+            completion = summary
+        }
+        if freed > 0 { activity.add(bytes: freed, items: 0, kind: "System Junk") }
+    }
+
+    func refreshDiskNumbers() {
+        hasFullDiskAccess = FileUtils.hasFullDiskAccess()
+        totalSpace = FileUtils.totalSpace()
+        stats.sample()   // sampling triggers refreshHealth, which re-reads free space
+    }
+}

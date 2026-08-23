@@ -1,0 +1,184 @@
+import Foundation
+import AppKit
+
+enum FileUtils {
+    static let home = FileManager.default.homeDirectoryForCurrentUser
+
+    /// Size of a file, or the recursive size of a directory, in bytes on disk.
+    ///
+    /// `deadline` exists because some folders — notably caches full of cloud placeholder
+    /// files — take effectively forever to walk. Rather than letting one such folder hang the
+    /// whole scan, sizing gives up and reports what it has counted so far.
+    static func size(of url: URL, deadline: Date? = nil) -> Int64 {
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { return 0 }
+
+        if !isDir.boolValue {
+            let values = try? url.resourceValues(forKeys: [.totalFileAllocatedSizeKey, .fileSizeKey])
+            return Int64(values?.totalFileAllocatedSize ?? values?.fileSize ?? 0)
+        }
+
+        var total: Int64 = 0
+        guard let e = fm.enumerator(
+            at: url,
+            includingPropertiesForKeys: sizeKeys,
+            options: [],   // must descend into .app bundles, or every app measures far too small
+            errorHandler: { _, _ in true }
+        ) else { return 0 }
+
+        var checked = 0
+        for case let child as URL in e {
+            checked += 1
+            if let deadline, checked % 256 == 0, Date() > deadline { break }
+            guard let v = try? child.resourceValues(forKeys: sizeKeySet), v.isRegularFile == true else { continue }
+            total += Int64(v.totalFileAllocatedSize ?? v.fileSize ?? 0)
+        }
+        return total
+    }
+
+    private static let sizeKeys: [URLResourceKey] = [
+        .totalFileAllocatedSizeKey, .fileSizeKey, .isRegularFileKey
+    ]
+    private static let sizeKeySet = Set(sizeKeys)
+
+    /// Sizes many paths at once. Directory sizing is IO-bound, so measuring them in parallel
+    /// is several times faster than walking each one after the other.
+    static func sizes(of urls: [URL], deadline: Date? = nil) -> [Int64] {
+        guard !urls.isEmpty else { return [] }
+        var results = [Int64](repeating: 0, count: urls.count)
+        results.withUnsafeMutableBufferPointer { buffer in
+            DispatchQueue.concurrentPerform(iterations: urls.count) { index in
+                buffer[index] = size(of: urls[index], deadline: deadline)
+            }
+        }
+        return results
+    }
+
+    /// Folders that are never interesting when walking a home directory looking for user files:
+    /// Library is covered by Cleanup, and the rest are package-manager caches.
+    static let uninterestingFolders: Set<String> = [
+        "Library", ".Trash", "Applications", ".git", "node_modules", ".npm", ".cache",
+        ".gradle", ".cargo", ".rustup", ".bun", ".pyenv", ".nvm", ".venv"
+    ]
+
+    /// Walks the home directory once, handing every regular file to `onFile`. Both the large-file
+    /// and duplicate scanners need exactly this, and they used to carry their own copies.
+    static func walkHome(
+        extraSkips: Set<String> = [],
+        onProgress: (String) -> Void,
+        onFile: (URL, URLResourceValues) -> Void
+    ) {
+        let keys: [URLResourceKey] = [
+            .isRegularFileKey, .isDirectoryKey, .fileSizeKey,
+            .totalFileAllocatedSizeKey, .contentModificationDateKey
+        ]
+        let keySet = Set(keys)
+        let skips = uninterestingFolders.union(extraSkips)
+
+        guard let enumerator = FileManager.default.enumerator(
+            at: home,
+            includingPropertiesForKeys: keys,
+            options: [.skipsHiddenFiles, .skipsPackageDescendants],
+            errorHandler: { _, _ in true }
+        ) else { return }
+
+        var counter = 0
+        for case let url as URL in enumerator {
+            guard let values = try? url.resourceValues(forKeys: keySet) else { continue }
+
+            if values.isDirectory == true {
+                if skips.contains(url.lastPathComponent)
+                    || url.pathExtension == "app"
+                    || SafetyList.blocksTraversal(url) {
+                    enumerator.skipDescendants()
+                }
+                counter += 1
+                if counter % 400 == 0 { onProgress(url.lastPathComponent) }
+                continue
+            }
+
+            guard values.isRegularFile == true, !SafetyList.isProtected(url) else { continue }
+            onFile(url, values)
+        }
+    }
+
+    /// Immediate children of a directory, skipping the ones macOS hides for good reason.
+    static func children(of url: URL, includeHidden: Bool = true) -> [URL] {
+        let opts: FileManager.DirectoryEnumerationOptions = includeHidden ? [] : [.skipsHiddenFiles]
+        let items = (try? FileManager.default.contentsOfDirectory(
+            at: url,
+            includingPropertiesForKeys: [.isDirectoryKey, .totalFileAllocatedSizeKey],
+            options: opts
+        )) ?? []
+        return items.filter { $0.lastPathComponent != ".DS_Store" }
+    }
+
+    static func exists(_ url: URL) -> Bool {
+        FileManager.default.fileExists(atPath: url.path)
+    }
+
+    static func lastModified(_ url: URL) -> Date? {
+        (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+    }
+
+    /// macOS hides most of ~/Library from apps without Full Disk Access, which makes every
+    /// scan look far smaller than it really is. Probing a TCC-protected file is the reliable test.
+    static func hasFullDiskAccess() -> Bool {
+        let probe = home.appending(path: "Library/Application Support/com.apple.TCC/TCC.db")
+        guard let handle = try? FileHandle(forReadingFrom: probe) else { return false }
+        try? handle.close()
+        return true
+    }
+
+    static func openFullDiskAccessSettings() {
+        let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!
+        NSWorkspace.shared.open(url)
+    }
+
+    /// Free space on the boot volume.
+    static func freeSpace() -> Int64 {
+        let values = try? URL(fileURLWithPath: "/").resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+        return values?.volumeAvailableCapacityForImportantUsage ?? 0
+    }
+
+    static func totalSpace() -> Int64 {
+        let values = try? URL(fileURLWithPath: "/").resourceValues(forKeys: [.volumeTotalCapacityKey])
+        return Int64(values?.volumeTotalCapacity ?? 0)
+    }
+
+    /// Everything removable goes to the Trash so any mistake is one drag away from undone.
+    @discardableResult
+    static func moveToTrash(_ url: URL) -> Bool {
+        do {
+            try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// Permanently removes everything in the Trash.
+    @discardableResult
+    static func emptyTrash() -> Int64 {
+        let trash = home.appending(path: ".Trash")
+        guard exists(trash) else { return 0 }
+        var freed: Int64 = 0
+        for item in children(of: trash) {
+            let size = self.size(of: item)
+            if deleteOutright(item) { freed += size }
+        }
+        return freed
+    }
+
+    /// Only used for emptying the Trash itself, where trashing would be a no-op.
+    @discardableResult
+    static func deleteOutright(_ url: URL) -> Bool {
+        do {
+            try FileManager.default.removeItem(at: url)
+            return true
+        } catch {
+            return false
+        }
+    }
+}

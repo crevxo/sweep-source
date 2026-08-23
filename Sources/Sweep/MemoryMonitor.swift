@@ -1,0 +1,261 @@
+import AppKit
+import Observation
+
+struct MemoryHog: Identifiable, Equatable {
+    var id: pid_t
+    var name: String
+    var bytes: Int64
+    var bundleURL: URL?
+}
+
+/// Watches how much memory each visible app is holding and speaks up when one gets greedy.
+@Observable
+@MainActor
+final class MemoryMonitor {
+    private static let enabledKey = "sweep.memory.enabled"
+    private static let thresholdKey = "sweep.memory.thresholdGB"
+    private static let snoozeKey = "sweep.memory.snoozes"
+
+    var hogs: [MemoryHog] = []
+
+    /// Apps the user has told Sweep to stop nagging about, and when that expires.
+    /// A far-future date means "always", which is how "never warn me about this again" is stored.
+    private(set) var snoozes: [String: Date] = [:]
+
+    /// How long an app can be muted for.
+    enum SnoozeLength: CaseIterable {
+        case fifteenMinutes, hour, fourHours, untilTomorrow, week, always
+
+        var label: String {
+            switch self {
+            case .fifteenMinutes: return "For 15 minutes"
+            case .hour:           return "For 1 hour"
+            case .fourHours:      return "For 4 hours"
+            case .untilTomorrow:  return "Until tomorrow"
+            case .week:           return "For a week"
+            case .always:         return "Always ignore"
+            }
+        }
+
+        /// Separates the quick "leave me alone right now" options from the lasting ones.
+        var isLasting: Bool {
+            switch self {
+            case .untilTomorrow, .week, .always: return true
+            default: return false
+            }
+        }
+
+        /// When the mute lifts. Nil-free: "always" is simply a date far enough away.
+        func expiry(from now: Date = Date()) -> Date {
+            let calendar = Calendar.current
+            switch self {
+            case .fifteenMinutes:
+                return now.addingTimeInterval(15 * 60)
+            case .hour:
+                return now.addingTimeInterval(3600)
+            case .fourHours:
+                return now.addingTimeInterval(4 * 3600)
+            case .untilTomorrow:
+                let tomorrow = calendar.date(byAdding: .day, value: 1, to: now) ?? now
+                return calendar.startOfDay(for: tomorrow)
+            case .week:
+                return calendar.date(byAdding: .day, value: 7, to: now) ?? now
+            case .always:
+                return .distantFuture
+            }
+        }
+    }
+
+    var enabled: Bool {
+        didSet {
+            UserDefaults.standard.set(enabled, forKey: Self.enabledKey)
+            enabled ? start() : stop()
+        }
+    }
+
+    /// Alert threshold in gigabytes.
+    var thresholdGB: Int {
+        didSet { UserDefaults.standard.set(thresholdGB, forKey: Self.thresholdKey) }
+    }
+
+    var threshold: Int64 { Int64(thresholdGB) * 1024 * 1024 * 1024 }
+
+    private var timer: Timer?
+    /// The first refresh happens while the app is still launching, when a panel cannot be shown.
+    /// Treating it as a baseline avoids marking an app as warned for an alert nobody ever saw.
+    private var hasBaseline = false
+    /// When each app was last complained about, so one hungry app cannot nag every cycle.
+    private var lastWarned: [pid_t: Date] = [:]
+    private let quietPeriod: TimeInterval = 30 * 60
+
+    init() {
+        let defaults = UserDefaults.standard
+        enabled = defaults.object(forKey: Self.enabledKey) as? Bool ?? true
+
+        let stored = defaults.object(forKey: Self.thresholdKey) as? Int
+        // Default to a fifth of the machine's RAM, never below 2 GB.
+        let suggested = max(2, Int(ProcessInfo.processInfo.physicalMemory / 1_073_741_824) / 5)
+        thresholdGB = stored ?? suggested
+
+        if let raw = defaults.dictionary(forKey: Self.snoozeKey) as? [String: Date] {
+            snoozes = raw
+        }
+
+        if enabled { start() }
+    }
+
+    // MARK: - Ignoring
+
+    func snooze(_ hog: MemoryHog, _ length: SnoozeLength) {
+        snoozes[hog.name] = length.expiry()
+        saveSnoozes()
+    }
+
+    func clearSnooze(_ name: String) {
+        snoozes.removeValue(forKey: name)
+        saveSnoozes()
+    }
+
+    /// Expired entries are dropped as they are read, so the list never accumulates stale rows.
+    func isSnoozed(_ name: String) -> Bool {
+        guard let until = snoozes[name] else { return false }
+        if until <= Date() {
+            snoozes.removeValue(forKey: name)
+            saveSnoozes()
+            return false
+        }
+        return true
+    }
+
+    /// What to show in the "currently ignored" list, newest expiry last.
+    var ignoredApps: [(name: String, until: Date)] {
+        snoozes
+            .filter { $0.value > Date() }
+            .map { (name: $0.key, until: $0.value) }
+            .sorted { $0.name < $1.name }
+    }
+
+    func snoozeDescription(_ until: Date) -> String {
+        if until == .distantFuture { return "always" }
+
+        let calendar = Calendar.current
+        if calendar.isDateInToday(until) {
+            return "until " + until.formatted(date: .omitted, time: .shortened)
+        }
+        if calendar.isDateInTomorrow(until) {
+            return "until tomorrow"
+        }
+        return "until " + until.formatted(date: .abbreviated, time: .omitted)
+    }
+
+    private func saveSnoozes() {
+        UserDefaults.standard.set(snoozes, forKey: Self.snoozeKey)
+    }
+
+    func start() {
+        stop()
+        refresh()
+        let t = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.refresh() }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
+    func stop() {
+        timer?.invalidate()
+        timer = nil
+    }
+
+    func refresh() {
+        hogs = Self.currentHogs()
+
+        guard hasBaseline else { hasBaseline = true; return }
+        guard enabled else { return }
+        // Warn about the biggest app that is over the line and not currently muted, rather
+        // than giving up entirely just because the very biggest one is ignored.
+        guard let worst = hogs.first(where: { $0.bytes >= threshold && !isSnoozed($0.name) }) else { return }
+        if let last = lastWarned[worst.id], Date().timeIntervalSince(last) < quietPeriod { return }
+
+        lastWarned[worst.id] = Date()
+        MemoryAlertPanel.shared.show(hog: worst)
+    }
+
+    func quit(_ hog: MemoryHog) {
+        NSRunningApplication(processIdentifier: hog.id)?.terminate()
+        lastWarned[hog.id] = nil
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            self?.refresh()
+        }
+    }
+
+    // MARK: - Reading the system
+
+    /// Memory per visible app, biggest first. Browsers and Electron apps spread themselves across
+    /// dozens of helper processes, so an app is only measured honestly by summing its whole tree.
+    private static func currentHogs() -> [MemoryHog] {
+        let table = processTable()
+        var results: [MemoryHog] = []
+
+        for app in NSWorkspace.shared.runningApplications
+        where app.activationPolicy == .regular && !app.isTerminated {
+            let bytes = subtreeMemory(of: app.processIdentifier, in: table)
+            guard bytes > 0 else { continue }
+            results.append(MemoryHog(
+                id: app.processIdentifier,
+                name: app.localizedName ?? "Unknown",
+                bytes: bytes,
+                bundleURL: app.bundleURL
+            ))
+        }
+
+        results.sort { $0.bytes > $1.bytes }
+        return results
+    }
+
+    private struct ProcessTable {
+        var rss: [pid_t: Int64] = [:]
+        var children: [pid_t: [pid_t]] = [:]
+    }
+
+    /// One `ps` call for the whole process table beats one call per app.
+    private static func processTable() -> ProcessTable {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/ps")
+        process.arguments = ["-Ao", "pid=,ppid=,rss="]
+
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+
+        guard (try? process.run()) != nil else { return ProcessTable() }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+
+        var table = ProcessTable()
+        for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
+            let parts = line.split(separator: " ", omittingEmptySubsequences: true)
+            guard parts.count >= 3,
+                  let pid = pid_t(parts[0]),
+                  let ppid = pid_t(parts[1]),
+                  let kb = Int64(parts[2]) else { continue }
+            table.rss[pid] = kb * 1024
+            table.children[ppid, default: []].append(pid)
+        }
+        return table
+    }
+
+    /// A process plus every descendant, guarding against the cycles a malformed table could imply.
+    private static func subtreeMemory(of root: pid_t, in table: ProcessTable) -> Int64 {
+        var total: Int64 = 0
+        var seen = Set<pid_t>()
+        var stack = [root]
+
+        while let pid = stack.popLast() {
+            guard seen.insert(pid).inserted else { continue }
+            total += table.rss[pid] ?? 0
+            stack.append(contentsOf: table.children[pid] ?? [])
+        }
+        return total
+    }
+}
