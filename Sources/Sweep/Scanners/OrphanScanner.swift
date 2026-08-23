@@ -250,13 +250,21 @@ enum OrphanScanner {
     /// Walks the curated catalogue rather than the filesystem: for every app Homebrew knows
     /// about that is NOT installed here, check whether its known leftovers are still present.
     /// Far more confident than name-matching, because the paths are hand-verified.
+    /// The catalogue holds thousands of apps, and checking each one touches the filesystem.
+    /// Like the junk rules, the whole pass gets a budget rather than running unbounded.
+    private static let caskBudget: TimeInterval = 12
+
     private static func findCaskOrphans(installedAppNames: Set<String>) -> [ScanItem] {
         guard CaskCatalog.isLoaded else { return [] }
         let cutoff = Date().addingTimeInterval(-staleDays * 86_400)
+        let deadline = Date().addingTimeInterval(caskBudget)
         var found: [ScanItem] = []
         var seen = Set<String>()
+        var checked = 0
 
         for appName in CaskCatalog.allAppNames where !installedAppNames.contains(appName) {
+            checked += 1
+            if checked % 64 == 0 && Date() > deadline { break }
             let leftovers = CaskCatalog.leftovers(forAppNamed: appName)
             guard !leftovers.isEmpty else { continue }
 
@@ -265,7 +273,7 @@ enum OrphanScanner {
             var paths: [URL] = []
 
             for url in leftovers where !SafetyList.isProtected(url) && seen.insert(url.path).inserted {
-                let size = FileUtils.size(of: url, deadline: Date().addingTimeInterval(2))
+                let size = FileUtils.size(of: url, deadline: min(deadline, Date().addingTimeInterval(2)))
                 guard size > 0 else { continue }
                 total += size
                 paths.append(url)

@@ -96,8 +96,13 @@ final class AppModel {
         Task {
             do {
                 systemJunk = try await PrivilegedHelper.measure()
-                // Caches and archived logs are safe defaults; snapshots are macOS's business.
-                systemJunkSelected = Set(systemJunk.filter { $0.bytes > 0 }.map(\.key))
+                // Caches and archived logs regenerate, so they are safe defaults. Document
+                // versions are your old drafts and snapshots are macOS's business: both start
+                // unticked, in line with everything else that holds real content.
+                let safeByDefault: Set<String> = ["system-caches", "system-logs", "rotated-logs"]
+                systemJunkSelected = Set(
+                    systemJunk.filter { $0.bytes > 0 && safeByDefault.contains($0.key) }.map(\.key)
+                )
                 systemJunkStatus = .ready
             } catch PrivilegedHelper.Failure.cancelled {
                 systemJunkStatus = .cancelled
@@ -109,10 +114,14 @@ final class AppModel {
 
     func cleanSystemJunk() {
         let expected = systemJunkTotal
+        let freeBefore = freeSpace
+        // Finding 2: only the ticked categories are passed through, so the script cannot
+        // remove something the user was never shown.
+        let categories = Array(systemJunkSelected)
         systemJunkStatus = .working
         Task {
             do {
-                try await PrivilegedHelper.clean()
+                try await PrivilegedHelper.clean(keys: categories)
                 systemJunk = []
                 systemJunkSelected = []
                 systemJunkStatus = .done
@@ -121,7 +130,7 @@ final class AppModel {
                 completion = CleanupSummary(
                     freed: expected,
                     itemCount: 0,
-                    freeBefore: 0,
+                    freeBefore: freeBefore,
                     freeAfter: freeSpace,
                     verb: "Cleaned up",
                     detail: "System-level caches and logs, removed with your permission.",
@@ -399,9 +408,12 @@ final class AppModel {
         if section == .spaceLens {
             for node in spaceNodes where node.selected {
                 guard !SafetyList.isProtected(node.url) else { blocked += 1; continue }
+                // The displayed size may have been cut short by the scan's 45 second budget,
+                // so measure properly now that the user has committed to removing it.
+                let size = FileUtils.size(of: node.url)
                 if FileUtils.moveToTrash(node.url) {
-                    freed += node.size
-                    trashed += node.size
+                    freed += size
+                    trashed += size
                     removed += 1
                 }
             }
@@ -456,20 +468,28 @@ final class AppModel {
                         PerformanceScanner.unloadAgent(at: item.url)
                     }
 
-                    // A row can stand for several paths; they all go, or the reported size lies.
-                    var ok = item.permanentDelete
-                        ? FileUtils.deleteOutright(item.url)
-                        : FileUtils.moveToTrash(item.url)
-                    for extra in item.extraURLs where !SafetyList.isProtected(extra) {
-                        let extraOK = item.permanentDelete
-                            ? FileUtils.deleteOutright(extra)
-                            : FileUtils.moveToTrash(extra)
-                        ok = ok || extraOK
+                    // A row can stand for several paths. Measure each one as it goes rather
+                    // than crediting the row's total, or a path skipped by the safety list
+                    // still gets counted as space recovered.
+                    var actuallyFreed: Int64 = 0
+                    var anyRemoved = false
+
+                    for target in [item.url] + item.extraURLs {
+                        guard !SafetyList.isProtected(target) else { blocked += 1; continue }
+                        let size = FileUtils.size(of: target, deadline: Date().addingTimeInterval(3))
+                        let gone = item.permanentDelete
+                            ? FileUtils.deleteOutright(target)
+                            : FileUtils.moveToTrash(target)
+                        if gone {
+                            actuallyFreed += size
+                            anyRemoved = true
+                        }
                     }
-                    if ok {
-                        freed += item.size
+
+                    if anyRemoved {
+                        freed += actuallyFreed
                         removed += 1
-                        if !item.permanentDelete { trashed += item.size }
+                        if !item.permanentDelete { trashed += actuallyFreed }
                     } else {
                         survivors.append(item)
                     }

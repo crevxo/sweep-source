@@ -77,10 +77,14 @@ enum DuplicateScanner {
         }
 
         progress("Comparing images", 0.9)
-        groups += similarImageGroups(images, alreadyMatched: matchedPaths)
+        let imageGroups = similarImageGroups(images, alreadyMatched: matchedPaths)
 
+        // Capped separately: image sets are far smaller in bytes than file duplicates, so a
+        // single combined limit would sort them last and silently drop every one of them.
         groups.sort { $0.selectedTotal > $1.selectedTotal }
-        return Array(groups.prefix(200))
+        var results = Array(groups.prefix(150))
+        results += imageGroups.sorted { $0.selectedTotal > $1.selectedTotal }.prefix(100)
+        return results
     }
 
     // MARK: - Visually similar images
@@ -105,14 +109,18 @@ enum DuplicateScanner {
         var groups: [ScanGroup] = []
 
         for i in candidates.indices {
-            guard !used.contains(i), let base = hashes[i] else { continue }
+            guard !used.contains(i), hashes[i] != nil else { continue }
             var cluster = [i]
 
             for j in (i + 1)..<candidates.count {
                 guard !used.contains(j), let other = hashes[j] else { continue }
-                if ImageHash.distance(base, other) <= ImageHash.similarThreshold {
-                    cluster.append(j)
+                // Checked against every member, not just the first. Comparing only to the
+                // seed lets two images sit twice the threshold apart in the same group.
+                let matchesAll = cluster.allSatisfy { member in
+                    guard let existing = hashes[member] else { return false }
+                    return ImageHash.distance(existing, other) <= ImageHash.similarThreshold
                 }
+                if matchesAll { cluster.append(j) }
             }
             guard cluster.count > 1 else { continue }
             cluster.forEach { used.insert($0) }

@@ -22,6 +22,15 @@ enum PrivilegedHelper {
         case failed(String)
     }
 
+    /// Display key to the keyword the script accepts. Anything not here cannot be cleaned.
+    static let categoryForKey: [String: String] = [
+        "system-caches": "caches",
+        "system-logs": "logs",
+        "rotated-logs": "rotated",
+        "document-versions": "versions",
+        "snapshots": "snapshots"
+    ]
+
     private static let labels: [String: (String, String)] = [
         "system-caches": ("System Caches", "Shared caches macOS and installed software rebuild on demand."),
         "system-logs":   ("System Logs", "Diagnostic reports and logs written by macOS itself."),
@@ -66,44 +75,70 @@ enum PrivilegedHelper {
         return entries
     }
 
-    static func clean() async throws {
-        _ = try await run("clean")
+    /// Removes only the categories asked for. Passing the selection through means the script
+    /// can never delete something the user was not shown and did not tick.
+    static func clean(keys: [String]) async throws {
+        let categories = keys.compactMap { categoryForKey[$0] }
+        guard !categories.isEmpty else { return }
+        _ = try await run("clean", arguments: categories)
     }
 
     // MARK: - Running as root
 
-    private static func run(_ operation: String) async throws -> String {
+    private static func run(_ operation: String, arguments: [String] = []) async throws -> String {
+        try await Task.detached(priority: .userInitiated) {
+            try runSync(operation, arguments: arguments)
+        }.value
+    }
+
+    /// Synchronous on purpose: draining two pipes needs a blocking wait, which does not
+    /// belong in an async context. The caller hops onto a detached task instead.
+    private static func runSync(_ operation: String, arguments: [String]) throws -> String {
         guard let script = scriptURL else { throw Failure.scriptMissing }
 
-        return try await Task.detached(priority: .userInitiated) {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-            // The path is inside our own bundle and contains no quotes, and `operation`
-            // is one of a fixed set of literals — never anything the user typed.
-            process.arguments = [
-                "-e",
-                "do shell script \"'\(script.path)' \(operation)\" with administrator privileges"
-            ]
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        // Every word is either our own bundle path or one of a fixed set of literals —
+        // never anything the user typed — and each is single-quoted for the shell.
+        let words = ([script.path, operation] + arguments)
+            .map { "'\($0)'" }
+            .joined(separator: " ")
+        process.arguments = [
+            "-e",
+            "do shell script \"\(words)\" with administrator privileges"
+        ]
 
-            let out = Pipe()
-            let err = Pipe()
-            process.standardOutput = out
-            process.standardError = err
+        let out = Pipe()
+        let err = Pipe()
+        process.standardOutput = out
+        process.standardError = err
 
-            try process.run()
-            let data = out.fileHandleForReading.readDataToEndOfFile()
-            let errorData = err.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
+        try process.run()
 
-            guard process.terminationStatus == 0 else {
-                let message = String(decoding: errorData, as: UTF8.self)
-                // -128 is what osascript reports when the user dismisses the password box.
-                if message.contains("-128") || message.localizedCaseInsensitiveContains("cancel") {
-                    throw Failure.cancelled
-                }
-                throw Failure.failed(message.trimmingCharacters(in: .whitespacesAndNewlines))
+        // Both pipes must be drained at the same time. Reading stdout to EOF first would let
+        // a large stderr burst fill its buffer and block the child while we wait on stdout —
+        // a deadlock neither side can break.
+        var data = Data()
+        var errorData = Data()
+        let group = DispatchGroup()
+
+        DispatchQueue.global().async(group: group) {
+            data = out.fileHandleForReading.readDataToEndOfFile()
+        }
+        DispatchQueue.global().async(group: group) {
+            errorData = err.fileHandleForReading.readDataToEndOfFile()
+        }
+        group.wait()
+        process.waitUntilExit()
+
+        guard process.terminationStatus == 0 else {
+            let message = String(decoding: errorData, as: UTF8.self)
+            // -128 is what osascript reports when the user dismisses the password box.
+            if message.contains("-128") || message.localizedCaseInsensitiveContains("cancel") {
+                throw Failure.cancelled
             }
-            return String(decoding: data, as: UTF8.self)
-        }.value
+            throw Failure.failed(message.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        return String(decoding: data, as: UTF8.self)
     }
 }

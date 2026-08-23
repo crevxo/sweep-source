@@ -7,7 +7,11 @@
 #
 #   measure  print "key=<kilobytes>" for each target
 #   plan     print exactly what clean would remove, without removing it
-#   clean    remove the targets
+#   clean    remove only the categories named after it
+#
+# `clean` takes one or more category keywords -- caches, logs, rotated, versions,
+# snapshots -- and nothing else. Anything unrecognised aborts rather than being ignored,
+# so a typo can never silently widen what gets deleted.
 set -eu
 
 SYS_CACHES="/Library/Caches"
@@ -63,20 +67,45 @@ case "${1:-}" in
         exit 0
         ;;
     clean)
-        children "$SYS_CACHES" | while IFS= read -r item; do
-            [ -n "$item" ] && rm -rf -- "$item" 2>/dev/null || true
+        shift
+        [ "$#" -gt 0 ] || { echo "clean needs at least one category" >&2; exit 64; }
+
+        # Validate everything up front: nothing is deleted until every keyword is known.
+        for category in "$@"; do
+            case "$category" in
+                caches|logs|rotated|versions|snapshots) ;;
+                *) echo "unknown category: $category" >&2; exit 64 ;;
+            esac
         done
-        children "$SYS_LOGS" | while IFS= read -r item; do
-            [ -n "$item" ] && rm -rf -- "$item" 2>/dev/null || true
+
+        for category in "$@"; do
+            case "$category" in
+                caches)
+                    children "$SYS_CACHES" | while IFS= read -r item; do
+                        [ -n "$item" ] && rm -rf -- "$item" 2>/dev/null || true
+                    done
+                    ;;
+                logs)
+                    children "$SYS_LOGS" | while IFS= read -r item; do
+                        [ -n "$item" ] && rm -rf -- "$item" 2>/dev/null || true
+                    done
+                    ;;
+                rotated)
+                    rotated_logs | while IFS= read -r item; do
+                        [ -n "$item" ] && rm -f -- "$item" 2>/dev/null || true
+                    done
+                    ;;
+                versions)
+                    # Version history for documents. Removing it costs the ability to revert
+                    # a file to an older draft; the documents themselves are untouched.
+                    [ -d "$DOC_VERSIONS" ] && rm -rf -- "$DOC_VERSIONS"/* 2>/dev/null || true
+                    ;;
+                snapshots)
+                    # Thinning asks macOS to reclaim space rather than deleting blindly.
+                    tmutil thinlocalsnapshots / 21474836480 4 >/dev/null 2>&1 || true
+                    ;;
+            esac
         done
-        rotated_logs | while IFS= read -r item; do
-            [ -n "$item" ] && rm -f -- "$item" 2>/dev/null || true
-        done
-        # Version history for documents. Removing it costs the ability to revert a file
-        # to an older draft; the documents themselves are untouched.
-        [ -d "$DOC_VERSIONS" ] && rm -rf -- "$DOC_VERSIONS"/* 2>/dev/null || true
-        # Thinning asks macOS to reclaim snapshot space rather than deleting blindly.
-        tmutil thinlocalsnapshots / 21474836480 4 >/dev/null 2>&1 || true
         echo "done"
         exit 0
         ;;
