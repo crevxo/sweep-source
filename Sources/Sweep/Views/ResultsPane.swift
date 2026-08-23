@@ -116,6 +116,10 @@ private struct GroupsList: View {
                 if model.section == .performance {
                     MaintenancePanel()
                 }
+
+                if model.section == .cleanup || model.section == .smartCare {
+                    SystemJunkPanel()
+                }
             }
             .padding(.horizontal, 30)
             .padding(.bottom, 18)
@@ -359,6 +363,133 @@ private struct SummaryCard: View {
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .glassCard(13)
+    }
+}
+
+/// System-level junk lives outside your home folder and is owned by root, so it needs an
+/// admin password. It is measured on demand rather than during every scan, so normal
+/// scanning never interrupts you with a password box.
+private struct SystemJunkPanel: View {
+    @Environment(AppModel.self) private var model
+    @State private var confirming = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 9) {
+                Image(systemName: "lock.shield.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(model.section.accent)
+                Text("System Junk")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.white)
+                Spacer()
+                if case .ready = model.systemJunkStatus, model.systemJunkTotal > 0 {
+                    Text(formatBytes(model.systemJunkTotal))
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .monospacedDigit()
+                }
+            }
+
+            switch model.systemJunkStatus {
+            case .idle, .cancelled:
+                Text("Caches and logs outside your home folder, owned by macOS. Checking them needs your admin password.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.6))
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if case .cancelled = model.systemJunkStatus {
+                    Text("Cancelled — nothing was touched.")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.white.opacity(0.45))
+                }
+
+                Button { model.measureSystemJunk() } label: {
+                    Text("Check System Junk")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 16).padding(.vertical, 8)
+                        .background(Capsule().fill(.white.opacity(0.18)))
+                }
+                .buttonStyle(.plain)
+
+            case .working:
+                HStack(spacing: 9) {
+                    ProgressView().controlSize(.small)
+                    Text("Waiting for your password…")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.white.opacity(0.7))
+                }
+
+            case .ready:
+                ForEach(model.systemJunk) { entry in
+                    HStack(spacing: 11) {
+                        Image(systemName: entry.bytes > 0 ? "doc.on.doc.fill" : "clock.arrow.circlepath")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.white.opacity(0.6))
+                            .frame(width: 18)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(entry.label)
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(.white)
+                            Text(entry.detail)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.white.opacity(0.55))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer()
+                        if entry.bytes > 0 {
+                            Text(formatBytes(entry.bytes))
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(.white.opacity(0.75))
+                                .monospacedDigit()
+                        }
+                    }
+                    .padding(.vertical, 5)
+                }
+
+                HStack(spacing: 10) {
+                    Button { confirming = true } label: {
+                        Text("Clean System Junk")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 16).padding(.vertical, 8)
+                            .background(Capsule().fill(model.section.accent.opacity(0.85)))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(model.systemJunkTotal == 0)
+
+                    Text("Asks for your password again.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.white.opacity(0.45))
+                }
+
+            case .done:
+                Label("System junk removed.", systemImage: "checkmark.circle.fill")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(Color(hex: 0x39D96B))
+
+            case .failed(let message):
+                Text("Could not check: \(message)")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.orange.opacity(0.9))
+                    .lineLimit(3)
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassCard(13)
+        .padding(.top, 6)
+        .confirmationDialog(
+            "Remove \(formatBytes(model.systemJunkTotal)) of system junk?",
+            isPresented: $confirming,
+            titleVisibility: .visible
+        ) {
+            Button("Clean", role: .destructive) { model.cleanSystemJunk() }
+            Button("Cancel", role: .cancel) { }
+        } message: {
+            Text("These are macOS's own caches and logs. They are deleted outright rather than moved to the Trash, because the Trash cannot hold files owned by the system. macOS rebuilds them as needed.")
+        }
     }
 }
 

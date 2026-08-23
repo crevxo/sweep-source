@@ -12,6 +12,10 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp .build/release/Sweep "$APP/Contents/MacOS/Sweep"
 
+echo "==> privileged worker"
+cp Resources/sweep-privileged.sh "$APP/Contents/Resources/sweep-privileged.sh"
+chmod +x "$APP/Contents/Resources/sweep-privileged.sh"
+
 echo "==> icon"
 rm -rf dist/Sweep.iconset
 swift Tools/makeicon.swift dist/Sweep.iconset >/dev/null

@@ -75,6 +75,65 @@ final class AppModel {
     var smartGroups: [ScanGroup] = []
     var performanceGroups: [ScanGroup] = []
     var maintenance: [MaintenanceTask] = PerformanceScanner.tasks
+
+    // MARK: - System junk (needs an admin password)
+
+    enum SystemJunkStatus: Equatable {
+        case idle, working, ready, done, cancelled
+        case failed(String)
+    }
+
+    var systemJunk: [PrivilegedHelper.Entry] = []
+    var systemJunkStatus: SystemJunkStatus = .idle
+    var systemJunkSelected: Set<String> = []
+
+    var systemJunkTotal: Int64 {
+        systemJunk.filter { systemJunkSelected.contains($0.key) }.reduce(0) { $0 + $1.bytes }
+    }
+
+    func measureSystemJunk() {
+        systemJunkStatus = .working
+        Task {
+            do {
+                systemJunk = try await PrivilegedHelper.measure()
+                // Caches and archived logs are safe defaults; snapshots are macOS's business.
+                systemJunkSelected = Set(systemJunk.filter { $0.bytes > 0 }.map(\.key))
+                systemJunkStatus = .ready
+            } catch PrivilegedHelper.Failure.cancelled {
+                systemJunkStatus = .cancelled
+            } catch {
+                systemJunkStatus = .failed(String(describing: error))
+            }
+        }
+    }
+
+    func cleanSystemJunk() {
+        let expected = systemJunkTotal
+        systemJunkStatus = .working
+        Task {
+            do {
+                try await PrivilegedHelper.clean()
+                systemJunk = []
+                systemJunkSelected = []
+                systemJunkStatus = .done
+                refreshDiskNumbers()
+                activity.add(bytes: expected, items: 0, kind: "System Junk")
+                completion = CleanupSummary(
+                    freed: expected,
+                    itemCount: 0,
+                    freeBefore: 0,
+                    freeAfter: freeSpace,
+                    verb: "Cleaned up",
+                    detail: "System-level caches and logs, removed with your permission.",
+                    pendingInTrash: 0
+                )
+            } catch PrivilegedHelper.Failure.cancelled {
+                systemJunkStatus = .cancelled
+            } catch {
+                systemJunkStatus = .failed(String(describing: error))
+            }
+        }
+    }
     var apps: [AppEntry] = []
     var spaceNodes: [SpaceNode] = []
     var spacePath: [URL] = [FileUtils.home]
