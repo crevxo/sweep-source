@@ -25,7 +25,8 @@ enum PrivilegedHelper {
     private static let labels: [String: (String, String)] = [
         "system-caches": ("System Caches", "Shared caches macOS and installed software rebuild on demand."),
         "system-logs":   ("System Logs", "Diagnostic reports and logs written by macOS itself."),
-        "rotated-logs":  ("Archived Logs", "Old compressed log files. Current logs are left untouched.")
+        "rotated-logs":  ("Archived Logs", "Old compressed log files. Current logs are left untouched."),
+        "document-versions": ("Document Versions", "Old drafts macOS keeps so you can revert a file. Your documents themselves are untouched.")
     ]
 
     private static var scriptURL: URL? {

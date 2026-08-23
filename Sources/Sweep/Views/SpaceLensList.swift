@@ -56,10 +56,24 @@ private struct SpaceRow: View {
     @State private var hovering = false
 
     var body: some View {
-        Button {
-            model.descend(into: node)
-        } label: {
-            HStack(spacing: 13) {
+        HStack(spacing: 13) {
+            // Selecting and descending are different intents, so the checkbox is its own control.
+            if SafetyList.isProtected(node.url) {
+                Image(systemName: "lock.fill")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.white.opacity(0.35))
+                    .frame(width: 18, height: 18)
+                    .help(SafetyList.protectionReason(for: node.url) ?? "Protected")
+            } else {
+                Checkbox(state: node.selected ? .on : .off) {
+                    model.toggleSpaceNode(node.id)
+                }
+            }
+
+            Button {
+                model.descend(into: node)
+            } label: {
+                HStack(spacing: 13) {
                 Image(systemName: node.isDirectory ? "folder.fill" : "doc.fill")
                     .font(.system(size: 14))
                     .foregroundStyle(model.section.accent.opacity(0.9))
@@ -94,14 +108,15 @@ private struct SpaceRow: View {
                     .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(.white.opacity(0.35))
                     .frame(width: 16)
+                }
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 11)
-            .background(.white.opacity(hovering ? 0.06 : 0))
-            .glassCard(12)
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 11)
+        .background(.white.opacity(hovering ? 0.06 : 0))
+        .glassCard(12)
         .onHover { hovering = $0 }
         .simultaneousGesture(TapGesture().onEnded {
             if !node.isDirectory {

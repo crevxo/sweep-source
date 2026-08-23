@@ -16,10 +16,7 @@ struct ResultsPane: View {
             }
             .frame(maxHeight: .infinity)
 
-            // Space Lens has nothing to select or remove, so it gets no action bar at all.
-            if model.section != .spaceLens {
-                ActionBar()
-            }
+            ActionBar()
         }
         .padding(.top, model.hasFullDiskAccess ? 46 : 18)
     }
@@ -755,6 +752,7 @@ private struct ActionBar: View {
             switch model.section {
             case .applications: return "Removes the app plus its leftover support files."
             case .duplicates:   return "The oldest copy of each file is kept and never selected."
+            case .spaceLens:    return "Tick a folder to remove it. It goes to the Trash like everything else."
             default:            return "Items go to the Trash — recoverable until you empty it."
             }
         }

@@ -79,12 +79,17 @@ enum PerformanceScanner {
             let dir = h.appending(path: folder)
             guard FileUtils.exists(dir) else { continue }
             for plist in FileUtils.children(of: dir) where plist.pathExtension == "plist" {
+                // An agent pointing at a binary that no longer exists cannot do anything except
+                // make macOS complain at every login, so those are safe to tick by default.
+                let broken = targetIsMissing(plist)
                 agents.append(ScanItem(
                     name: friendlyAgentName(plist),
                     url: plist,
                     size: FileUtils.size(of: plist),
-                    detail: "Runs in the background · \(plist.lastPathComponent)",
-                    selected: false
+                    detail: broken
+                        ? "Broken — points at software that is no longer installed"
+                        : "Runs in the background · \(plist.lastPathComponent)",
+                    selected: broken
                 ))
             }
         }
@@ -135,6 +140,28 @@ enum PerformanceScanner {
             .split(separator: ",")
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
+    }
+
+    /// True when the agent launches something that is not on disk any more.
+    private static func targetIsMissing(_ plist: URL) -> Bool {
+        guard let data = try? Data(contentsOf: plist),
+              let parsed = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+        else { return false }
+
+        var program: String?
+        if let direct = parsed["Program"] as? String {
+            program = direct
+        } else if let arguments = parsed["ProgramArguments"] as? [String], let first = arguments.first {
+            program = first
+        }
+
+        guard var path = program, !path.isEmpty else { return false }
+        if path.hasPrefix("~") {
+            path = FileUtils.home.path(percentEncoded: false) + String(path.dropFirst(1))
+        }
+        // Bare command names are resolved via PATH at launch, so absence proves nothing.
+        guard path.hasPrefix("/") else { return false }
+        return !FileManager.default.fileExists(atPath: path)
     }
 
     /// Turns "com.spotify.webhelper.plist" into "Spotify webhelper".

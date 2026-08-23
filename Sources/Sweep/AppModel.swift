@@ -200,6 +200,8 @@ final class AppModel {
 
     var selectedTotal: Int64 {
         switch section {
+        case .spaceLens:
+            return spaceNodes.filter(\.selected).reduce(0) { $0 + $1.size }
         case .applications:
             return apps.filter { selectedApps.contains($0.id) }.reduce(0) { $0 + $1.totalSize }
         default:
@@ -243,6 +245,7 @@ final class AppModel {
     /// Login items weigh nothing on disk, so the Clean button keys off count, not bytes.
     var selectedCount: Int {
         switch section {
+        case .spaceLens:    return spaceNodes.filter(\.selected).count
         case .applications: return selectedApps.count
         default:            return currentGroups.reduce(0) { $0 + $1.items.filter(\.selected).count }
         }
@@ -348,6 +351,12 @@ final class AppModel {
 
     // MARK: - Selection
 
+    func toggleSpaceNode(_ id: UUID) {
+        guard let index = spaceNodes.firstIndex(where: { $0.id == id }),
+              !SafetyList.isProtected(spaceNodes[index].url) else { return }
+        spaceNodes[index].selected.toggle()
+    }
+
     func toggleGroup(_ groupID: UUID, on: Bool) {
         var groups = currentGroups
         guard let gi = groups.firstIndex(where: { $0.id == groupID }) else { return }
@@ -387,7 +396,18 @@ final class AppModel {
         var verb = "Cleaned up"
         var detail = ""
 
-        if section == .applications {
+        if section == .spaceLens {
+            for node in spaceNodes where node.selected {
+                guard !SafetyList.isProtected(node.url) else { blocked += 1; continue }
+                if FileUtils.moveToTrash(node.url) {
+                    freed += node.size
+                    trashed += node.size
+                    removed += 1
+                }
+            }
+            spaceNodes.removeAll(where: \.selected)
+            detail = "\(removed) item\(removed == 1 ? "" : "s") from \(spacePath.last?.lastPathComponent ?? "this folder")."
+        } else if section == .applications {
             verb = "Uninstalled"
             var leftoverCount = 0
             for app in apps where selectedApps.contains(app.id) {
@@ -480,7 +500,7 @@ final class AppModel {
     private var activityKind: String {
         switch section {
         case .applications: return "Applications"
-        case .largeFiles, .duplicates: return "Personal Files"
+        case .largeFiles, .duplicates, .spaceLens: return "Personal Files"
         case .performance:  return "Startup Items"
         default:            return "System Junk"
         }

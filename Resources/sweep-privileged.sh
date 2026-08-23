@@ -13,6 +13,7 @@ set -eu
 SYS_CACHES="/Library/Caches"
 SYS_LOGS="/Library/Logs"
 VAR_LOG="/private/var/log"
+DOC_VERSIONS="/.DocumentRevisions-V100"
 
 # Children of a directory, one level down only, never the directory itself.
 children() {
@@ -50,6 +51,7 @@ case "${1:-}" in
         echo "system-caches=$(children "$SYS_CACHES" | sum_kb)"
         echo "system-logs=$(children "$SYS_LOGS" | sum_kb)"
         echo "rotated-logs=$(rotated_logs | sum_kb)"
+        echo "document-versions=$(kb_of "$DOC_VERSIONS")"
         echo "snapshots=$(snapshot_list | wc -l | tr -d ' ')"
         exit 0
         ;;
@@ -70,6 +72,9 @@ case "${1:-}" in
         rotated_logs | while IFS= read -r item; do
             [ -n "$item" ] && rm -f -- "$item" 2>/dev/null || true
         done
+        # Version history for documents. Removing it costs the ability to revert a file
+        # to an older draft; the documents themselves are untouched.
+        [ -d "$DOC_VERSIONS" ] && rm -rf -- "$DOC_VERSIONS"/* 2>/dev/null || true
         # Thinning asks macOS to reclaim snapshot space rather than deleting blindly.
         tmutil thinlocalsnapshots / 21474836480 4 >/dev/null 2>&1 || true
         echo "done"

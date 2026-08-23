@@ -5,6 +5,8 @@ import CryptoKit
 /// candidates ever get hashed, which keeps a whole-home scan tolerable.
 enum DuplicateScanner {
     static let minimumSize: Int64 = 1024 * 1024   // ignore anything under 1 MB
+    /// Photos worth grouping are usually well under the 1 MB duplicate threshold.
+    static let imageMinimumSize: Int64 = 80 * 1024
 
     static func scan(progress: @escaping ProgressReport) async -> [ScanGroup] {
         await Task.detached(priority: .userInitiated) { run(progress: progress) }.value
@@ -12,11 +14,21 @@ enum DuplicateScanner {
 
     private static func run(progress: @escaping ProgressReport) -> [ScanGroup] {
         var bySize: [Int64: [URL]] = [:]
+        var images: [(url: URL, size: Int64)] = []
 
         FileUtils.walkHome(extraSkips: ["Developer"]) { label in
             progress(label, -1)
         } onFile: { url, values in
-            guard let size = values.fileSize, Int64(size) >= minimumSize else { return }
+            guard let size = values.fileSize else { return }
+
+            // Images are collected separately and at a lower threshold: a re-exported photo
+            // is rarely the same byte size, so the size-bucket trick cannot find it.
+            if ImageHash.supportedExtensions.contains(url.pathExtension.lowercased()),
+               size >= imageMinimumSize {
+                images.append((url, Int64(size)))
+            }
+
+            guard Int64(size) >= minimumSize else { return }
             bySize[Int64(size), default: []].append(url)
         }
 
@@ -24,6 +36,8 @@ enum DuplicateScanner {
         let candidates = bySize.filter { $0.value.count > 1 }
         var groups: [ScanGroup] = []
         var processed = 0
+        /// Exact duplicates are reported first; the image pass must not list them again.
+        var matchedPaths = Set<String>()
 
         for (size, urls) in candidates {
             processed += 1
@@ -37,6 +51,7 @@ enum DuplicateScanner {
             }
 
             for (_, matches) in byHash where matches.count > 1 {
+                matches.forEach { matchedPaths.insert($0.path) }
                 // Keep the oldest copy — usually the original — and offer the rest.
                 let sorted = matches.sorted {
                     (FileUtils.lastModified($0) ?? .distantPast) < (FileUtils.lastModified($1) ?? .distantPast)
@@ -61,8 +76,69 @@ enum DuplicateScanner {
             }
         }
 
+        progress("Comparing images", 0.9)
+        groups += similarImageGroups(images, alreadyMatched: matchedPaths)
+
         groups.sort { $0.selectedTotal > $1.selectedTotal }
         return Array(groups.prefix(200))
+    }
+
+    // MARK: - Visually similar images
+
+    /// Groups images whose appearance matches, even though their bytes do not.
+    private static func similarImageGroups(
+        _ images: [(url: URL, size: Int64)],
+        alreadyMatched: Set<String>
+    ) -> [ScanGroup] {
+        let candidates = images.filter { !alreadyMatched.contains($0.url.path) }
+        guard candidates.count > 1 else { return [] }
+
+        // Hashing decodes a thumbnail per file, so it is worth doing in parallel.
+        var hashes = [UInt64?](repeating: nil, count: candidates.count)
+        hashes.withUnsafeMutableBufferPointer { buffer in
+            DispatchQueue.concurrentPerform(iterations: candidates.count) { index in
+                buffer[index] = ImageHash.hash(of: candidates[index].url)
+            }
+        }
+
+        var used = Set<Int>()
+        var groups: [ScanGroup] = []
+
+        for i in candidates.indices {
+            guard !used.contains(i), let base = hashes[i] else { continue }
+            var cluster = [i]
+
+            for j in (i + 1)..<candidates.count {
+                guard !used.contains(j), let other = hashes[j] else { continue }
+                if ImageHash.distance(base, other) <= ImageHash.similarThreshold {
+                    cluster.append(j)
+                }
+            }
+            guard cluster.count > 1 else { continue }
+            cluster.forEach { used.insert($0) }
+
+            // Keep the largest copy, which is normally the highest quality original.
+            let sorted = cluster.sorted { candidates[$0].size > candidates[$1].size }
+            let items = sorted.enumerated().map { position, index -> ScanItem in
+                let entry = candidates[index]
+                return ScanItem(
+                    name: entry.url.lastPathComponent,
+                    url: entry.url,
+                    size: entry.size,
+                    detail: shortPath(entry.url) + (position == 0 ? "  ·  keeping this one (largest)" : ""),
+                    selected: position > 0,
+                    isKeeper: position == 0
+                )
+            }
+
+            groups.append(ScanGroup(
+                name: candidates[sorted[0]].url.lastPathComponent,
+                icon: "photo.stack.fill",
+                note: "\(cluster.count) images that look the same",
+                items: items
+            ))
+        }
+        return groups
     }
 
     /// Size plus a hash of the head, middle and tail. Cheaper than reading whole files and

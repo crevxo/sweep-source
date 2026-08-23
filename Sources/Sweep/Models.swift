@@ -79,6 +79,7 @@ struct SpaceNode: Identifiable, Hashable {
     var url: URL
     var size: Int64
     var isDirectory: Bool
+    var selected: Bool = false
 }
 
 /// What a scan reports back while it runs. `fraction` is -1 when the work cannot be counted ahead of time.
