@@ -111,10 +111,7 @@ enum FileExplainer {
             summary: summary,
             consequence: consequence,
             risk: risk,
-            location: path.replacingOccurrences(
-                of: FileUtils.home.path(percentEncoded: false),
-                with: "~/"
-            )
+            location: FileUtils.displayPath(url)
         )
     }
 

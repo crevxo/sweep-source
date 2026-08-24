@@ -114,6 +114,18 @@ enum FileUtils {
         return items.filter { $0.lastPathComponent != ".DS_Store" }
     }
 
+    /// A path as a person would write it: "~/Library/Caches/x".
+    ///
+    /// Done in one place because the home path has no trailing slash, so naively replacing it
+    /// with "~/" leaves a doubled separator.
+    static func displayPath(_ url: URL) -> String {
+        let path = url.path(percentEncoded: false)
+        var home = self.home.path(percentEncoded: false)
+        if home.hasSuffix("/") { home.removeLast() }
+        guard path == home || path.hasPrefix(home + "/") else { return path }
+        return "~" + path.dropFirst(home.count)
+    }
+
     static func exists(_ url: URL) -> Bool {
         FileManager.default.fileExists(atPath: url.path)
     }

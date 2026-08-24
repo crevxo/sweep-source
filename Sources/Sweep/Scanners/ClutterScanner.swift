@@ -39,8 +39,7 @@ enum ClutterScanner {
     }
 
     private static func locationLabel(_ url: URL) -> String {
-        let folder = url.deletingLastPathComponent().path(percentEncoded: false)
-            .replacingOccurrences(of: FileUtils.home.path(percentEncoded: false), with: "~/")
+        let folder = FileUtils.displayPath(url.deletingLastPathComponent())
         return folder
     }
 

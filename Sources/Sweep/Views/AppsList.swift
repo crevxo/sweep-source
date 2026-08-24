@@ -59,14 +59,17 @@ struct AppsList: View {
 }
 
 private struct AppRow: View {
+    // Two stacked rows when the trace list is open, so the group is declared as a VStack.
     @Environment(AppModel.self) private var model
     let app: AppEntry
     let biggest: Int64
     @State private var hovering = false
+    @State private var showingTraces = false
 
     private var isSelected: Bool { model.selectedApps.contains(app.id) }
 
     var body: some View {
+        VStack(spacing: 4) {
         HStack(spacing: 13) {
             Checkbox(state: isSelected ? .on : .off) {
                 if isSelected { model.selectedApps.remove(app.id) }
@@ -113,6 +116,18 @@ private struct AppRow: View {
                 .frame(width: 90, alignment: .trailing)
                 .monospacedDigit()
 
+            if !app.leftovers.isEmpty {
+                Button {
+                    showingTraces.toggle()
+                } label: {
+                    Image(systemName: "list.bullet")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.white.opacity(hovering || showingTraces ? 0.8 : 0.28))
+                }
+                .buttonStyle(.plain)
+                .help("Show everything that would be removed")
+            }
+
             Button {
                 NSWorkspace.shared.activateFileViewerSelecting([app.url])
             } label: {
@@ -126,8 +141,35 @@ private struct AppRow: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 11)
         .background(.white.opacity(hovering ? 0.05 : 0))
+        .overlay(alignment: .bottom) { Color.clear.frame(height: 0) }
         .glassCard(12)
         .onHover { hovering = $0 }
+
+        if showingTraces {
+            // Uninstalling is irreversible enough that the exact list should be visible
+            // beforehand, not summarised as a byte count.
+            VStack(alignment: .leading, spacing: 5) {
+                Text("WOULD ALSO REMOVE")
+                    .font(.system(size: 9, weight: .bold))
+                    .tracking(0.8)
+                    .foregroundStyle(.white.opacity(0.4))
+
+                ForEach(app.leftovers, id: \.self) { url in
+                    Text(FileUtils.displayPath(url))
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.6))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.white.opacity(0.04))
+            .glassCard(12)
+        }
+        }
     }
 
     private var barFraction: Double {

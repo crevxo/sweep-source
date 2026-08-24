@@ -424,6 +424,11 @@ final class AppModel {
             var leftoverCount = 0
             for app in apps where selectedApps.contains(app.id) {
                 guard !SafetyList.isProtected(app.url) else { blocked += 1; continue }
+
+                // A running app rewrites its preferences and caches as it exits, so removing
+                // its files first just means they reappear moments later.
+                AppScanner.quitIfRunning(app.url)
+
                 var ok = FileUtils.moveToTrash(app.url)
                 for leftover in app.leftovers where !SafetyList.isProtected(leftover) {
                     if FileUtils.moveToTrash(leftover) { leftoverCount += 1; ok = true }

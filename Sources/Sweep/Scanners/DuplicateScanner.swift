@@ -170,7 +170,6 @@ enum DuplicateScanner {
     }
 
     private static func shortPath(_ url: URL) -> String {
-        url.deletingLastPathComponent().path(percentEncoded: false)
-            .replacingOccurrences(of: FileUtils.home.path(percentEncoded: false), with: "~/")
+        FileUtils.displayPath(url.deletingLastPathComponent())
     }
 }

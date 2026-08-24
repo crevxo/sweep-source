@@ -263,7 +263,7 @@ enum JunkScanner {
                         name: prettyName(dir),
                         url: dir,
                         size: size,
-                        detail: dir.path(percentEncoded: false).replacingOccurrences(of: h.path(), with: "~/"),
+                        detail: FileUtils.displayPath(dir),
                         selected: rule.onByDefault,
                         permanentDelete: rule.permanentDelete
                     ))

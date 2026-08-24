@@ -1,5 +1,6 @@
 import Foundation
 import CoreServices
+import AppKit
 
 enum AppScanner {
     private static var h: URL { FileUtils.home }
@@ -104,7 +105,13 @@ enum AppScanner {
             ("Library/WebKit", ""),
             ("Library/Logs", ""),
             ("Library/Preferences", ".plist"),
-            ("Library/Saved Application State", ".savedState")
+            ("Library/Saved Application State", ".savedState"),
+            // Traces that name-matching used to miss entirely.
+            ("Library/Cookies", ".binarycookies"),
+            ("Library/HTTPStorages", ".binarycookies"),
+            ("Library/Autosave Information", ""),
+            ("Library/Application Scripts", ""),
+            ("Library/Containers", ".savedState")
         ]
 
         for (folder, suffix) in containers {
@@ -114,20 +121,49 @@ enum AppScanner {
             }
         }
 
-        // Group containers and launch agents use prefixed or team-ID'd names, so match loosely.
-        if let bundleID {
-            for folder in ["Library/Group Containers", "Library/LaunchAgents", "Library/Application Scripts"] {
-                let dir = h.appending(path: folder)
-                guard FileUtils.exists(dir) else { continue }
-                for child in FileUtils.children(of: dir) where child.lastPathComponent.contains(bundleID) {
-                    found.append(child)
+        // Several folders name things with a team-ID prefix, a suffix, or the app's name
+        // rather than a bare bundle ID, so those are matched loosely rather than exactly.
+        let looseFolders = [
+            "Library/Group Containers",
+            "Library/LaunchAgents",
+            "Library/Application Scripts",
+            "Library/Preferences/ByHost",
+            "Library/Application Support/CrashReporter",
+            "Library/Caches/com.apple.helpd/Generated"
+        ]
+        for folder in looseFolders {
+            let dir = h.appending(path: folder)
+            guard FileUtils.exists(dir) else { continue }
+            for child in FileUtils.children(of: dir) {
+                let component = child.lastPathComponent
+                let matches = keys.contains { key in
+                    key.count > 3 && component.localizedCaseInsensitiveContains(key)
                 }
+                if matches { found.append(child) }
             }
         }
 
         // De-duplicate while keeping order.
         var seen = Set<String>()
         return found.filter { seen.insert($0.path).inserted }
+    }
+
+    /// Asks an app to quit and gives it a moment, so it is not still writing files while
+    /// they are being removed. Falls back to a forced exit only if it ignores the request.
+    static func quitIfRunning(_ bundleURL: URL) {
+        let running = NSWorkspace.shared.runningApplications.filter {
+            $0.bundleURL?.standardizedFileURL == bundleURL.standardizedFileURL
+        }
+        guard !running.isEmpty else { return }
+
+        running.forEach { $0.terminate() }
+
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline, running.contains(where: { !$0.isTerminated }) {
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        running.filter { !$0.isTerminated }.forEach { $0.forceTerminate() }
+        Thread.sleep(forTimeInterval: 0.3)
     }
 
     private static func plist(at url: URL) -> [String: Any]? {
