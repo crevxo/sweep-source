@@ -545,6 +545,40 @@ final class AppModel {
         }
     }
 
+    /// Uninstall, optionally also removing the app's system-level files. Those need an admin
+    /// password, so they are a deliberate second choice rather than something that happens
+    /// silently on every uninstall.
+    func uninstallApps(includingSystemFiles: Bool) {
+        let identifiers = apps
+            .filter { selectedApps.contains($0.id) }
+            .compactMap(\.bundleID)
+            .filter(PrivilegedHelper.isPlausibleIdentifier)
+
+        clean()
+
+        guard includingSystemFiles, !identifiers.isEmpty else { return }
+        Task {
+            do {
+                let traces = try await PrivilegedHelper.appTraces(bundleIDs: identifiers)
+                guard !traces.isEmpty else { return }
+                try await PrivilegedHelper.cleanAppTraces(bundleIDs: identifiers)
+
+                let extra = traces.reduce(0) { $0 + $1.bytes }
+                refreshDiskNumbers()
+                if var summary = completion {
+                    summary.freed += extra
+                    summary.detail += " Also removed \(traces.count) system-level file\(traces.count == 1 ? "" : "s")."
+                    summary.freeAfter = freeSpace
+                    completion = summary
+                }
+                activity.add(bytes: extra, items: traces.count, kind: "Applications")
+            } catch {
+                // Cancelling the password box is a normal outcome; the app-level uninstall
+                // already succeeded, so there is nothing to undo or report.
+            }
+        }
+    }
+
     /// Used by the finish screen so the reclaimed space becomes real.
     func emptyTrash() {
         let freed = FileUtils.emptyTrash()

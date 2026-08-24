@@ -682,7 +682,16 @@ private struct ActionBar: View {
             isPresented: $confirming,
             titleVisibility: .visible
         ) {
-            Button(confirmButton, role: .destructive) { model.clean() }
+            if model.section == .applications {
+                Button("Uninstall", role: .destructive) {
+                    model.uninstallApps(includingSystemFiles: false)
+                }
+                Button("Uninstall + System Files…", role: .destructive) {
+                    model.uninstallApps(includingSystemFiles: true)
+                }
+            } else {
+                Button(confirmButton, role: .destructive) { model.clean() }
+            }
             Button("Cancel", role: .cancel) { }
         } message: {
             Text(confirmMessage)
@@ -721,6 +730,9 @@ private struct ActionBar: View {
         case .mixed:
             return "\(formatBytes(model.permanentSelectedTotal)) of this is already in your Trash and will be erased permanently. Everything else moves to the Trash and stays recoverable."
         case .trash:
+            if model.section == .applications {
+                return "The app and its support files go to the Trash. System-level files — launch daemons, privileged helpers and install receipts — live outside your home folder and need your admin password, so they are the second option."
+            }
             return "Nothing is erased — you can put any of it back until you empty the Trash."
         }
     }

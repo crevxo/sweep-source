@@ -77,6 +77,41 @@ enum PrivilegedHelper {
 
     /// Removes only the categories asked for. Passing the selection through means the script
     /// can never delete something the user was not shown and did not tick.
+    struct AppTrace: Identifiable {
+        var id: String { path }
+        var path: String
+        var bytes: Int64
+    }
+
+    /// System-level files belonging to these apps. Bundle identifiers only — the script
+    /// builds the paths itself, so root is never handed anything path-shaped.
+    static func appTraces(bundleIDs: [String]) async throws -> [AppTrace] {
+        let ids = bundleIDs.filter(isPlausibleIdentifier)
+        guard !ids.isEmpty else { return [] }
+
+        let output = try await run("app-traces", arguments: ids)
+        return output.split(whereSeparator: \.isNewline).compactMap { line in
+            let parts = line.split(separator: "|", maxSplits: 1)
+            guard parts.count == 2, let kb = Int64(parts[0]) else { return nil }
+            return AppTrace(path: String(parts[1]), bytes: kb * 1024)
+        }
+    }
+
+    static func cleanAppTraces(bundleIDs: [String]) async throws {
+        let ids = bundleIDs.filter(isPlausibleIdentifier)
+        guard !ids.isEmpty else { return }
+        _ = try await run("app-clean", arguments: ids)
+    }
+
+    /// Mirrors the script's own check so a malformed identifier is dropped here rather than
+    /// aborting the whole batch on the other side.
+    static func isPlausibleIdentifier(_ id: String) -> Bool {
+        !id.isEmpty
+            && !id.hasPrefix(".")
+            && !id.contains("..")
+            && id.allSatisfy { $0.isLetter || $0.isNumber || $0 == "." || $0 == "_" || $0 == "-" }
+    }
+
     static func clean(keys: [String]) async throws {
         let categories = keys.compactMap { categoryForKey[$0] }
         guard !categories.isEmpty else { return }

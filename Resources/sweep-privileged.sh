@@ -7,11 +7,19 @@
 #
 #   measure  print "key=<kilobytes>" for each target
 #   plan     print exactly what clean would remove, without removing it
-#   clean    remove only the categories named after it
+#   clean       remove only the categories named after it
+#   app-traces  list system-level files belonging to the given bundle identifiers
+#   app-clean   remove them
 #
 # `clean` takes one or more category keywords -- caches, logs, rotated, versions,
 # snapshots -- and nothing else. Anything unrecognised aborts rather than being ignored,
 # so a typo can never silently widen what gets deleted.
+#
+# `app-traces` and `app-clean` take bundle identifiers, never paths. Each identifier is
+# validated to be identifier-shaped before use, and the script builds the paths itself from
+# the fixed roots below. Root therefore still never receives a path from the app: the worst
+# a caller can do is name a bundle identifier, and the reachable set is exactly these eight
+# locations under it.
 set -eu
 
 SYS_CACHES="/Library/Caches"
@@ -44,6 +52,31 @@ sum_kb() {
         total=$((total + size))
     done
     echo "$total"
+}
+
+# Every system location keyed by bundle identifier. Nothing here is user-supplied.
+app_trace_paths() {
+    id="$1"
+    echo "/Library/Application Support/$id"
+    echo "/Library/Caches/$id"
+    echo "/Library/Logs/$id"
+    echo "/Library/Preferences/$id.plist"
+    echo "/Library/LaunchAgents/$id.plist"
+    echo "/Library/LaunchDaemons/$id.plist"
+    echo "/Library/PrivilegedHelperTools/$id"
+    echo "/private/var/db/receipts/$id.bom"
+    echo "/private/var/db/receipts/$id.plist"
+}
+
+# Reject anything that is not plainly a bundle identifier. No slashes, no "..", no spaces,
+# no shell metacharacters -- so nothing can escape the roots above.
+validate_identifier() {
+    case "$1" in
+        ""|*[!A-Za-z0-9._-]*) return 1 ;;
+        *..*) return 1 ;;
+        .*) return 1 ;;
+    esac
+    return 0
 }
 
 snapshot_list() {
@@ -109,8 +142,35 @@ case "${1:-}" in
         echo "done"
         exit 0
         ;;
+    app-traces)
+        shift
+        [ "$#" -gt 0 ] || { echo "app-traces needs at least one bundle identifier" >&2; exit 64; }
+        for id in "$@"; do
+            validate_identifier "$id" || { echo "invalid identifier: $id" >&2; exit 64; }
+        done
+        for id in "$@"; do
+            app_trace_paths "$id" | while IFS= read -r path; do
+                [ -e "$path" ] && echo "$(kb_of "$path")|$path"
+            done
+        done
+        exit 0
+        ;;
+    app-clean)
+        shift
+        [ "$#" -gt 0 ] || { echo "app-clean needs at least one bundle identifier" >&2; exit 64; }
+        for id in "$@"; do
+            validate_identifier "$id" || { echo "invalid identifier: $id" >&2; exit 64; }
+        done
+        for id in "$@"; do
+            app_trace_paths "$id" | while IFS= read -r path; do
+                [ -e "$path" ] && rm -rf -- "$path" 2>/dev/null || true
+            done
+        done
+        echo "done"
+        exit 0
+        ;;
     *)
-        echo "usage: sweep-privileged.sh measure|plan|clean" >&2
+        echo "usage: sweep-privileged.sh measure|plan|clean|app-traces|app-clean" >&2
         exit 64
         ;;
 esac
