@@ -1,44 +1,53 @@
 import AppKit
 
-// Renders the Sweep app icon at every size macOS asks for.
+/// Flat single-colour mark: one glyph on one background, no gradient, no glow.
+/// Small sizes are where a Mac icon actually lives, and detail disappears there.
 func render(size: CGFloat) -> NSImage {
     let image = NSImage(size: NSSize(width: size, height: size))
     image.lockFocus()
 
     let rect = NSRect(x: 0, y: 0, width: size, height: size)
-    let radius = size * 0.2237
-    let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
-    path.addClip()
+    let radius = size * 0.2237   // Apple's squircle ratio
+    NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).addClip()
 
-    let gradient = NSGradient(colors: [
-        NSColor(srgbRed: 0.42, green: 0.24, blue: 0.90, alpha: 1),
-        NSColor(srgbRed: 0.78, green: 0.36, blue: 1.00, alpha: 1),
-        NSColor(srgbRed: 0.22, green: 0.85, blue: 0.72, alpha: 1)
-    ])!
-    gradient.draw(in: rect, angle: -60)
+    NSColor(srgbRed: 0.42, green: 0.24, blue: 0.90, alpha: 1).setFill()
+    rect.fill()
 
-    // Soft highlight across the top-left.
-    let glow = NSGradient(starting: NSColor(white: 1, alpha: 0.42), ending: NSColor(white: 1, alpha: 0))!
-    glow.draw(in: NSRect(x: -size * 0.2, y: size * 0.25, width: size * 1.1, height: size * 1.1), relativeCenterPosition: .zero)
-
-    let config = NSImage.SymbolConfiguration(pointSize: size * 0.46, weight: .semibold)
-    if let symbol = NSImage(systemSymbolName: "sparkles", accessibilityDescription: nil)?
-        .withSymbolConfiguration(config) {
-        let tinted = NSImage(size: symbol.size)
-        tinted.lockFocus()
-        NSColor.white.set()
-        NSRect(origin: .zero, size: symbol.size).fill(using: .sourceOver)
-        symbol.draw(at: .zero, from: .zero, operation: .destinationIn, fraction: 1)
-        tinted.unlockFocus()
-
-        let target = NSRect(
-            x: (size - symbol.size.width) / 2,
-            y: (size - symbol.size.height) / 2,
-            width: symbol.size.width,
-            height: symbol.size.height
-        )
-        tinted.draw(in: target, from: .zero, operation: .sourceOver, fraction: 0.96)
+    let config = NSImage.SymbolConfiguration(pointSize: size * 0.5, weight: .semibold)
+    guard let symbol = NSImage(systemSymbolName: "sparkles", accessibilityDescription: nil)?
+        .withSymbolConfiguration(config) else {
+        image.unlockFocus()
+        return image
     }
+
+    // Recolour the symbol to solid white by masking, since SF Symbols draw in their own colour.
+    let white = NSImage(size: symbol.size)
+    white.lockFocus()
+    NSColor.white.set()
+    NSRect(origin: .zero, size: symbol.size).fill(using: .sourceOver)
+    symbol.draw(at: .zero, from: .zero, operation: .destinationIn, fraction: 1)
+    white.unlockFocus()
+
+    let target = NSRect(
+        x: (size - symbol.size.width) / 2,
+        y: (size - symbol.size.height) / 2,
+        width: symbol.size.width,
+        height: symbol.size.height
+    )
+
+    // Glow first, as a soft halo behind the mark. The background itself stays flat —
+    // this is light coming off the glyph, not a gradient.
+    NSGraphicsContext.saveGraphicsState()
+    let glow = NSShadow()
+    glow.shadowColor = NSColor(srgbRed: 0.85, green: 0.75, blue: 1, alpha: 0.85)
+    glow.shadowBlurRadius = size * 0.11
+    glow.shadowOffset = .zero
+    glow.set()
+    white.draw(in: target, from: .zero, operation: .sourceOver, fraction: 1)
+    NSGraphicsContext.restoreGraphicsState()
+
+    // Then the mark itself, crisply on top of its own halo.
+    white.draw(in: target, from: .zero, operation: .sourceOver, fraction: 1)
 
     image.unlockFocus()
     return image
