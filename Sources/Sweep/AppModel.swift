@@ -10,6 +10,7 @@ final class AppModel {
     let memory = MemoryMonitor()
     let stats = SystemStats()
     let permissions = Permissions()
+    let updater = UpdateChecker()
 
     /// Shown once, the first time Sweep is opened.
     var showingPermissions: Bool = !UserDefaults.standard.bool(forKey: "sweep.onboarded")
@@ -30,6 +31,8 @@ final class AppModel {
         // rather than only while a particular view happens to be on screen.
         stats.onSample = { [weak self] in self?.refreshHealth() }
         stats.start()
+        // Fire and forget: a failed update check must never be visible or delay launch.
+        updater.checkInBackground()
     }
 
     /// The marketing name, e.g. "MacBook Air". Apple Silicon Macs report identifiers like

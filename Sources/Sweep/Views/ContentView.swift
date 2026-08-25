@@ -18,7 +18,13 @@ struct ContentView: View {
             }
         }
         .ignoresSafeArea()
+        .overlay(alignment: .top) {
+            UpdateBanner()
+                .padding(.horizontal, 30)
+                .padding(.top, 14)
+        }
         .animation(.easeInOut(duration: 0.45), value: model.section)
+        .animation(.easeInOut(duration: 0.3), value: model.updater.available)
         .sheet(isPresented: $model.showingPermissions) {
             PermissionsView { model.finishOnboarding() }
         }
