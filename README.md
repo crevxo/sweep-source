@@ -8,15 +8,15 @@ CleanMyMac, which charges a subscription for the same handful of checks.
 The sidebar holds seven scans. Each one shows what it found, lets you untick
 anything you want to keep, and only then removes it.
 
-- **Smart Care** — every check below at once, in one pass.
-- **Cleanup** — caches, logs and build leftovers you will never miss.
-- **Performance** — things launching at login behind your back.
-- **Applications** — which apps are biggest, and removing them cleanly
+- **Smart Care** -- every check below at once, in one pass.
+- **Cleanup** -- caches, logs and build leftovers you will never miss.
+- **Performance** -- things launching at login behind your back.
+- **Applications** -- which apps are biggest, and removing them cleanly
   (the app plus the support files, caches and preferences it leaves behind).
-- **Duplicates** — the same file saved four times, matched byte for byte.
+- **Duplicates** -- the same file saved four times, matched byte for byte.
   Images are also compared by content, so re-saved copies still match.
-- **My Clutter** — huge, forgotten files in your home folder.
-- **Space Lens** — walk the drive folder by folder and see where it all went.
+- **My Clutter** -- huge, forgotten files in your home folder.
+- **Space Lens** -- walk the drive folder by folder and see where it all went.
 
 **My Activity** at the foot of the sidebar keeps a running log of everything
 Sweep has cleared, and shows how the Mac is doing right now.
@@ -34,7 +34,7 @@ the Mac starts swapping hard.
 ## Safety
 
 Nothing is deleted without being shown to you first. A built-in safety list
-keeps Sweep away from files that look like junk but are not — active app
+keeps Sweep away from files that look like junk but are not -- active app
 support data, anything inside a running app, and system paths that should
 never be touched.
 
@@ -56,5 +56,5 @@ instead of dropping it every time.
     ./build.sh
 
 Produces `dist/Sweep.app`. If the local signing certificate is missing it
-falls back to ad-hoc and says so — the app still works, but Full Disk Access
+falls back to ad-hoc and says so -- the app still works, but Full Disk Access
 has to be granted again.
