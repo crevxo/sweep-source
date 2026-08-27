@@ -30,7 +30,13 @@ struct Sidebar: View {
 
             DiskGauge()
                 .padding(.horizontal, 16)
-                .padding(.bottom, 22)
+
+            Text(versionLabel)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.white.opacity(0.32))
+                .frame(maxWidth: .infinity)
+                .padding(.top, 12)
+                .padding(.bottom, 16)
         }
         .frame(maxHeight: .infinity, alignment: .top)
         .overlay(alignment: .trailing) {
@@ -39,6 +45,11 @@ struct Sidebar: View {
                 .fill(.white.opacity(0.07))
                 .frame(width: 1)
         }
+    }
+
+    private var versionLabel: String {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        return "Sweep v\(version ?? "0")"
     }
 }
 
