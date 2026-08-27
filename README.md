@@ -1,7 +1,6 @@
 # Sweep
 
-A disk cleaner and Mac health monitor for macOS. Built as a replacement for
-CleanMyMac, which charges a subscription for the same handful of checks.
+A disk cleaner and Mac health monitor for macOS.
 
 ## Using it
 
