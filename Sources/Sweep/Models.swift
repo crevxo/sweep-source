@@ -10,7 +10,8 @@ struct ScanItem: Identifiable, Hashable {
     var selected: Bool
     /// True when the Trash cannot hold it (emptying the Trash itself).
     var permanentDelete: Bool = false
-    /// The one copy of a duplicate set that is kept. Never selectable, never deleted.
+    /// The copy Sweep recommends keeping. This is guidance, not a lock: the user may
+    /// deliberately select every copy after seeing the all-copies warning.
     var isKeeper: Bool = false
     /// Additional paths this row stands for. A curated leftover set is several folders shown
     /// as one app, so `size` covers all of them and all of them must go together.
@@ -28,10 +29,8 @@ struct ScanGroup: Identifiable {
 
     var total: Int64 { items.reduce(0) { $0 + $1.size } }
     var selectedTotal: Int64 { items.filter(\.selected).reduce(0) { $0 + $1.size } }
-    /// Keepers are excluded, otherwise a duplicate group could never read as fully selected.
     var allSelected: Bool {
-        let selectable = items.filter { !$0.isKeeper }
-        return !selectable.isEmpty && selectable.allSatisfy(\.selected)
+        !items.isEmpty && items.allSatisfy(\.selected)
     }
     var noneSelected: Bool { items.allSatisfy { !$0.selected } }
 }

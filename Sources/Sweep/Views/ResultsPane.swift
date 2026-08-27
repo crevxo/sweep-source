@@ -29,6 +29,19 @@ private struct ResultsHeader: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline) {
+            Button {
+                model.returnToSectionHome()
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .frame(width: 30, height: 30)
+                    .background(.white.opacity(0.10))
+                    .glassCard(9)
+            }
+            .buttonStyle(.plain)
+            .help("Back to \(model.section.title)")
+
             VStack(alignment: .leading, spacing: 5) {
                 Text(model.section.headline)
                     .font(.system(size: 30, weight: .semibold))
@@ -207,20 +220,10 @@ private struct ItemRow: View {
 
     var body: some View {
         HStack(spacing: 13) {
-            if item.isKeeper {
-                // Not a checkbox: this copy is never removable, so it must not look clickable.
-                Image(systemName: "lock.fill")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.white.opacity(0.45))
-                    .frame(width: 18, height: 18)
-                    .help("Kept — Sweep always leaves one copy")
-                    .padding(.leading, 28)
-            } else {
-                Checkbox(state: item.selected ? .on : .off) {
-                    model.toggleItem(groupID, item.id)
-                }
-                .padding(.leading, 28)
+            Checkbox(state: item.selected ? .on : .off) {
+                model.toggleItem(groupID, item.id)
             }
+            .padding(.leading, 28)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.name)
@@ -232,6 +235,12 @@ private struct ItemRow: View {
                         .font(.system(size: 11))
                         .foregroundStyle(.white.opacity(0.45))
                         .lineLimit(1)
+                }
+                if item.isKeeper {
+                    Text("RECOMMENDED COPY")
+                        .font(.system(size: 9, weight: .bold))
+                        .tracking(0.55)
+                        .foregroundStyle(model.section.accent.opacity(0.85))
                 }
             }
 
@@ -648,11 +657,10 @@ private struct ActionBar: View {
 
             Spacer()
 
-            if model.section != .spaceLens {
-                Button {
-                    confirming = true
-                } label: {
-                    Text(buttonLabel)
+            Button {
+                confirming = true
+            } label: {
+                Text(buttonLabel)
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 30)
@@ -668,10 +676,9 @@ private struct ActionBar: View {
                         }
                         .shadow(color: model.selectedCount > 0 ? model.section.accent.opacity(0.5) : .clear,
                                 radius: 14, y: 5)
-                }
-                .buttonStyle(.plain)
-                .disabled(model.selectedCount == 0)
             }
+            .buttonStyle(.plain)
+            .disabled(model.selectedCount == 0)
         }
         .padding(.horizontal, 34)
         .padding(.vertical, 18)
@@ -708,6 +715,9 @@ private struct ActionBar: View {
         case .mixed:
             return "Clean \(size)?"
         case .trash:
+            if model.deletesEveryCopyOfDuplicate {
+                return "Delete every copy in this set?"
+            }
             return "Move \(size) to the Trash?"
         }
     }
@@ -732,6 +742,9 @@ private struct ActionBar: View {
         case .trash:
             if model.section == .applications {
                 return "The app and its support files go to the Trash. System-level files — launch daemons, privileged helpers and install receipts — live outside your home folder and need your admin password, so they are the second option."
+            }
+            if model.deletesEveryCopyOfDuplicate {
+                return "Every copy in at least one duplicate set is selected. No copy will remain, but everything goes to the Trash and can be restored until you empty it."
             }
             return "Nothing is erased — you can put any of it back until you empty the Trash."
         }
@@ -763,7 +776,9 @@ private struct ActionBar: View {
         case .trash:
             switch model.section {
             case .applications: return "Removes the app plus its leftover support files."
-            case .duplicates:   return "The oldest copy of each file is kept and never selected."
+            case .duplicates:   return model.deletesEveryCopyOfDuplicate
+                ? "Every copy in a set is selected — none will remain."
+                : "Sweep recommends one copy, but you can select and remove any or all copies."
             case .spaceLens:    return "Tick a folder to remove it. It goes to the Trash like everything else."
             default:            return "Items go to the Trash — recoverable until you empty it."
             }

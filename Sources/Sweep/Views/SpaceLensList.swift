@@ -28,6 +28,17 @@ private struct Breadcrumbs: View {
 
     var body: some View {
         HStack(spacing: 6) {
+            if model.spacePath.count > 1 {
+                Button {
+                    model.ascend(to: model.spacePath.count - 2)
+                } label: {
+                    Label("Up", systemImage: "chevron.left")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.75))
+                }
+                .buttonStyle(.plain)
+                .padding(.trailing, 8)
+            }
             ForEach(Array(model.spacePath.enumerated()), id: \.offset) { index, url in
                 if index > 0 {
                     Image(systemName: "chevron.right")
@@ -54,6 +65,7 @@ private struct SpaceRow: View {
     let node: SpaceNode
     let biggest: Int64
     @State private var hovering = false
+    private var isApp: Bool { node.url.pathExtension.localizedCaseInsensitiveCompare("app") == .orderedSame }
 
     var body: some View {
         HStack(spacing: 13) {
@@ -71,10 +83,11 @@ private struct SpaceRow: View {
             }
 
             Button {
-                model.descend(into: node)
+                if isApp { model.openUninstaller(for: node.url) }
+                else { model.descend(into: node) }
             } label: {
                 HStack(spacing: 13) {
-                Image(systemName: node.isDirectory ? "folder.fill" : "doc.fill")
+                Image(systemName: isApp ? "app.fill" : (node.isDirectory ? "folder.fill" : "doc.fill"))
                     .font(.system(size: 14))
                     .foregroundStyle(model.section.accent.opacity(0.9))
                     .frame(width: 22)
@@ -104,7 +117,7 @@ private struct SpaceRow: View {
                     .frame(width: 88, alignment: .trailing)
                     .monospacedDigit()
 
-                Image(systemName: node.isDirectory ? "chevron.right" : "arrow.up.forward.app")
+                Image(systemName: isApp ? "trash.slash" : (node.isDirectory ? "chevron.right" : "arrow.up.forward.app"))
                     .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(.white.opacity(0.35))
                     .frame(width: 16)
@@ -112,6 +125,7 @@ private struct SpaceRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .help(isApp ? "Uninstall this app completely" : "")
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 11)
@@ -119,7 +133,7 @@ private struct SpaceRow: View {
         .glassCard(12)
         .onHover { hovering = $0 }
         .simultaneousGesture(TapGesture().onEnded {
-            if !node.isDirectory {
+            if !node.isDirectory && !isApp {
                 NSWorkspace.shared.activateFileViewerSelecting([node.url])
             }
         })

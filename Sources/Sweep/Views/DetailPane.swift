@@ -233,6 +233,24 @@ struct ScanningView: View {
         let accent = model.section.accent
 
         VStack(spacing: 26) {
+            HStack {
+                Button {
+                    model.returnToSectionHome()
+                } label: {
+                    Label("Back", systemImage: "chevron.left")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.8))
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 8)
+                        .background(.white.opacity(0.10))
+                        .glassCard(9)
+                }
+                .buttonStyle(.plain)
+                Spacer()
+            }
+            .padding(.horizontal, 34)
+            .padding(.top, model.hasFullDiskAccess ? 46 : 18)
+
             Spacer()
 
             ZStack {
@@ -386,9 +404,9 @@ struct CompletionView: View {
             Spacer()
 
             Button {
-                model.completion = nil
+                model.returnToSectionHome()
             } label: {
-                Text("Done")
+                Text("Back to Home")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(.white)
                     .padding(.horizontal, 44)

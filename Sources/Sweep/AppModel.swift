@@ -151,6 +151,8 @@ final class AppModel {
     var spacePath: [URL] = [FileUtils.home]
 
     var states: [Section: ScanState] = [:]
+    /// Invalidates late results when the user leaves a scan or starts another one.
+    private var scanGeneration: [Section: UUID] = [:]
 
     /// Set when a clean finishes, which swaps the whole pane for the finish screen.
     var completion: CleanupSummary? = nil
@@ -268,6 +270,8 @@ final class AppModel {
     func scan() {
         let target = section
         guard target != .activity else { return }
+        let generation = UUID()
+        scanGeneration[target] = generation
         completion = nil
         states[target] = .scanning(ScanTick(label: "Getting started", fraction: 0))
 
@@ -334,12 +338,28 @@ final class AppModel {
                 break
             }
 
+            guard scanGeneration[target] == generation,
+                  case .scanning = state(target) else { return }
             refreshDiskNumbers()
             states[target] = .done
         }
     }
 
+    /// Returns to the selected tool's opening screen. Results stay cached so Back is instant,
+    /// but a scan still in flight is invalidated and cannot pop the results view back open.
+    func returnToSectionHome() {
+        scanGeneration[section] = UUID()
+        states[section] = .idle
+        completion = nil
+        selectedApps.removeAll()
+        if section == .spaceLens {
+            spacePath = [FileUtils.home]
+            spaceNodes = []
+        }
+    }
+
     func rescanCurrentSection() {
+        scanGeneration[section] = UUID()
         states[section] = .idle
         selectedApps.removeAll()
         scan()
@@ -372,9 +392,7 @@ final class AppModel {
     func toggleGroup(_ groupID: UUID, on: Bool) {
         var groups = currentGroups
         guard let gi = groups.firstIndex(where: { $0.id == groupID }) else { return }
-        // Never let "select all" tick the copy being kept, or a duplicate set would be
-        // deleted in its entirety.
-        for i in groups[gi].items.indices where !groups[gi].items[i].isKeeper {
+        for i in groups[gi].items.indices {
             groups[gi].items[i].selected = on
         }
         currentGroups = groups
@@ -383,8 +401,7 @@ final class AppModel {
     func toggleItem(_ groupID: UUID, _ itemID: UUID) {
         var groups = currentGroups
         guard let gi = groups.firstIndex(where: { $0.id == groupID }),
-              let ii = groups[gi].items.firstIndex(where: { $0.id == itemID }),
-              !groups[gi].items[ii].isKeeper else { return }
+              let ii = groups[gi].items.firstIndex(where: { $0.id == itemID }) else { return }
         groups[gi].items[ii].selected.toggle()
         currentGroups = groups
     }
@@ -466,12 +483,6 @@ final class AppModel {
                         continue
                     }
 
-                    // A duplicate set must always leave one copy behind.
-                    if item.isKeeper {
-                        survivors.append(item)
-                        blocked += 1
-                        continue
-                    }
                     if item.url.path.contains("/LaunchAgents/") {
                         PerformanceScanner.unloadAgent(at: item.url)
                     }
@@ -579,6 +590,49 @@ final class AppModel {
                 // Cancelling the password box is a normal outcome; the app-level uninstall
                 // already succeeded, so there is nothing to undo or report.
             }
+        }
+    }
+
+    /// Space Lens uses the same complete-uninstall pipeline instead of treating an app bundle
+    /// like an ordinary folder. This avoids leaving preferences, caches and helpers behind.
+    func openUninstaller(for appURL: URL) {
+        section = .applications
+        completion = nil
+
+        if let match = apps.first(where: {
+            $0.url.standardizedFileURL == appURL.standardizedFileURL
+        }) {
+            selectedApps = [match.id]
+            states[.applications] = .done
+            return
+        }
+
+        states[.applications] = .scanning(ScanTick(label: "Finding app files", fraction: 0))
+        let generation = UUID()
+        scanGeneration[.applications] = generation
+        Task {
+            let found = await AppScanner.scan { [weak self] label, fraction in
+                Task { @MainActor in
+                    guard let self, self.scanGeneration[.applications] == generation else { return }
+                    self.states[.applications] = .scanning(ScanTick(label: label, fraction: fraction))
+                }
+            }
+            guard scanGeneration[.applications] == generation else { return }
+            apps = found
+            if let match = apps.first(where: {
+                $0.url.standardizedFileURL == appURL.standardizedFileURL
+            }) {
+                selectedApps = [match.id]
+            }
+            states[.applications] = .done
+        }
+    }
+
+    /// True when the current duplicate selection would remove every copy in at least one set.
+    var deletesEveryCopyOfDuplicate: Bool {
+        guard section == .duplicates || section == .smartCare else { return false }
+        return currentGroups.contains { group in
+            group.items.count > 1 && group.items.allSatisfy(\.selected)
         }
     }
 
