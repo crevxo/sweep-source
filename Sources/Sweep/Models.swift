@@ -42,6 +42,8 @@ struct AppEntry: Identifiable, Hashable {
     var url: URL
     var bundleID: String?
     var version: String?
+    /// A plain-language summary supplied by the app or Spotlight, if either has one.
+    var summary: String?
     var size: Int64
     var lastUsed: Date?
     var leftovers: [URL] = []

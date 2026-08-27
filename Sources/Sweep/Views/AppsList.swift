@@ -90,6 +90,11 @@ private struct AppRow: View {
                             .foregroundStyle(.white.opacity(0.45))
                     }
                 }
+                Text(app.summary ?? "No description supplied by this app.")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.white.opacity(app.summary == nil ? 0.42 : 0.66))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
                 Text(app.lastUsedText + leftoverText)
                     .font(.system(size: 11.5))
                     .foregroundStyle(app.isStale ? .orange.opacity(0.85) : .white.opacity(0.5))
@@ -129,6 +134,16 @@ private struct AppRow: View {
             }
 
             Button {
+                showingTraces.toggle()
+            } label: {
+                Image(systemName: "info.circle")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(hovering || showingTraces ? 0.8 : 0.28))
+            }
+            .buttonStyle(.plain)
+            .help("Show app details")
+
+            Button {
                 NSWorkspace.shared.activateFileViewerSelecting([app.url])
             } label: {
                 Image(systemName: "arrow.up.forward.app")
@@ -149,10 +164,28 @@ private struct AppRow: View {
             // Uninstalling is irreversible enough that the exact list should be visible
             // beforehand, not summarised as a byte count.
             VStack(alignment: .leading, spacing: 5) {
-                Text("WOULD ALSO REMOVE")
+                Text("ABOUT THIS APP")
                     .font(.system(size: 9, weight: .bold))
                     .tracking(0.8)
                     .foregroundStyle(.white.opacity(0.4))
+
+                Text(app.summary ?? "This app did not provide a description. Check its bundle ID and location before uninstalling.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.78))
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if let bundleID = app.bundleID {
+                    DetailLine(label: "Bundle ID", value: bundleID)
+                }
+                DetailLine(label: "Location", value: FileUtils.displayPath(app.url))
+
+                if !app.leftovers.isEmpty {
+                    Text("WOULD ALSO REMOVE")
+                        .font(.system(size: 9, weight: .bold))
+                        .tracking(0.8)
+                        .foregroundStyle(.white.opacity(0.4))
+                        .padding(.top, 5)
+                }
 
                 ForEach(app.leftovers, id: \.self) { url in
                     Text(FileUtils.displayPath(url))
@@ -180,6 +213,25 @@ private struct AppRow: View {
     private var leftoverText: String {
         guard app.leftoverSize > 0 else { return "" }
         return "  ·  \(formatBytes(app.leftoverSize)) in support files"
+    }
+}
+
+private struct DetailLine: View {
+    let label: String
+    let value: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(label)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(.white.opacity(0.45))
+            Text(value)
+                .font(.system(size: 10.5, design: .monospaced))
+                .foregroundStyle(.white.opacity(0.65))
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .textSelection(.enabled)
+        }
     }
 }
 

@@ -30,6 +30,7 @@ enum AppScanner {
             var bundle: URL
             var bundleID: String?
             var version: String?
+            var summary: String?
             var lastUsed: Date?
             var leftovers: [URL]
         }
@@ -47,6 +48,7 @@ enum AppScanner {
                 bundleID: bundleID,
                 version: (info?["CFBundleShortVersionString"] as? String)
                     ?? (info?["CFBundleVersion"] as? String),
+                summary: appSummary(for: bundle, info: info, name: name),
                 lastUsed: lastUsedDate(for: bundle),
                 leftovers: supportFiles(name: name, bundleID: bundleID)
             ))
@@ -75,6 +77,7 @@ enum AppScanner {
                 url: item.bundle,
                 bundleID: item.bundleID,
                 version: item.version,
+                summary: item.summary,
                 size: bundleSize,
                 lastUsed: item.lastUsed
             )
@@ -169,6 +172,34 @@ enum AppScanner {
     private static func plist(at url: URL) -> [String: Any]? {
         guard let data = try? Data(contentsOf: url) else { return nil }
         return try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+    }
+
+    /// Apps can provide an About-style line in their bundle metadata, while Spotlight carries
+    /// the description for some apps that do not. We show either one, never an invented guess.
+    private static func appSummary(for url: URL, info: [String: Any]?, name: String) -> String? {
+        let spotlight = metadataValue(for: url, key: "kMDItemDescription")
+        let bundle = Bundle(url: url)
+        let candidates = [
+            spotlight,
+            bundle?.object(forInfoDictionaryKey: "CFBundleGetInfoString") as? String,
+            info?["CFBundleGetInfoString"] as? String,
+            info?["CFBundleDescription"] as? String
+        ]
+
+        for candidate in candidates {
+            guard let candidate else { continue }
+            let text = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard text.count > 12,
+                  !text.localizedCaseInsensitiveContains("copyright"),
+                  text.localizedCaseInsensitiveCompare(name) != .orderedSame else { continue }
+            return text
+        }
+        return nil
+    }
+
+    private static func metadataValue(for url: URL, key: String) -> String? {
+        guard let item = MDItemCreate(nil, url.path as CFString) else { return nil }
+        return MDItemCopyAttribute(item, key as CFString) as? String
     }
 
     /// Spotlight records when each app was last launched.
