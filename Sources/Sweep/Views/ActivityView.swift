@@ -256,7 +256,7 @@ private struct StorageClearedCard: View {
                         }
                     }
                 } else {
-                    Text("Run a scan and clean something — it will show up here.")
+                    Text("Run a scan and clean something. It will show up here.")
                         .font(.system(size: 12))
                         .foregroundStyle(.white.opacity(0.5))
                     Spacer(minLength: 0)
@@ -437,7 +437,7 @@ private struct MonthComparison: View {
                     .font(.system(size: 12))
                     .foregroundStyle(.white.opacity(0.6))
             } else if before == 0 {
-                Text("\(formatBytes(now)) this month — your first.")
+                Text("\(formatBytes(now)) this month, your first cleanup.")
                     .font(.system(size: 12))
                     .foregroundStyle(.white.opacity(0.75))
             } else {

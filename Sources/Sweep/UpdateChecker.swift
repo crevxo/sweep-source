@@ -231,7 +231,7 @@ struct UpdateBanner: View {
                             .font(.system(size: 11.5))
                             .foregroundStyle(.white.opacity(0.65))
                     case .installing:
-                        Text("Installing — Sweep will reopen itself.")
+                        Text("Installing. Sweep will reopen itself.")
                             .font(.system(size: 11.5))
                             .foregroundStyle(.white.opacity(0.65))
                     case .failed(let message):

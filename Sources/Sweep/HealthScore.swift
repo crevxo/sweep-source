@@ -73,7 +73,7 @@ enum HealthMonitor {
             reading: "\(formatBytes(freeSpace)) free · \(Int(freeFraction * 100))%",
             score: ramp(freeFraction, bad: 0.05, good: 0.25),
             weight: 30,
-            advice: freeFraction < 0.15 ? "Run Smart Care — macOS needs headroom for swap and updates." : nil
+            advice: freeFraction < 0.15 ? "Run Smart Care. macOS needs free space for swap and updates." : nil
         ))
 
         // Uptime — long stretches without a restart leak memory and pile up stale state.
@@ -84,7 +84,7 @@ enum HealthMonitor {
             reading: uptimeText(days),
             score: ramp(days, bad: 30, good: 3, inverted: true),
             weight: 15,
-            advice: days >= 10 ? "Restart your Mac — \(Int(days)) days of uptime is where things get sluggish." : nil
+            advice: days >= 10 ? "Restart your Mac. It has been running for \(Int(days)) days." : nil
         ))
 
         factors.append(HealthFactor(
@@ -113,7 +113,7 @@ enum HealthMonitor {
             reading: "\(Int(cpuLoad * 100))%",
             score: ramp(cpuLoad, bad: 0.90, good: 0.30, inverted: true),
             weight: 10,
-            advice: cpuLoad > 0.8 ? "Something is working hard — check the top process." : nil
+            advice: cpuLoad > 0.8 ? "CPU use is high. Check the top process." : nil
         ))
 
         let smart = smartStatus()

@@ -4,18 +4,18 @@ A disk cleaner and Mac health monitor for macOS.
 
 ## Using it
 
-The sidebar holds seven scans. Each one shows what it found, lets you untick
-anything you want to keep, and only then removes it.
+Seven scans show what they found before Sweep removes anything. Untick whatever
+you want to keep.
 
-- **Smart Care** -- every check below at once, in one pass.
-- **Cleanup** -- caches, logs and build leftovers you will never miss.
-- **Performance** -- things launching at login behind your back.
-- **Applications** -- which apps are biggest, and removing them cleanly
+- **Smart Care:** Every check below in one pass.
+- **Cleanup:** Caches, logs and build leftovers you will not miss.
+- **Performance:** Apps and agents that launch at login.
+- **Applications:** Shows which apps are biggest and removes them cleanly
   (the app plus the support files, caches and preferences it leaves behind).
-- **Duplicates** -- the same file saved four times, matched byte for byte.
+- **Duplicates:** Finds exact copies and visually similar images.
   Images are also compared by content, so re-saved copies still match.
-- **My Clutter** -- huge, forgotten files in your home folder.
-- **Space Lens** -- walk the drive folder by folder and see where it all went.
+- **My Clutter:** Finds large, forgotten files in your home folder.
+- **Space Lens:** Walks your drive folder by folder and shows what uses the space.
 
 **My Activity** at the foot of the sidebar keeps a running log of everything
 Sweep has cleared, and shows how the Mac is doing right now.
@@ -33,7 +33,7 @@ the Mac starts swapping hard.
 ## Safety
 
 Nothing is deleted without being shown to you first. A built-in safety list
-keeps Sweep away from files that look like junk but are not -- active app
+keeps Sweep away from files that look like junk but are not, including active app
 support data, anything inside a running app, and system paths that should
 never be touched.
 
@@ -55,5 +55,5 @@ instead of dropping it every time.
     ./build.sh
 
 Produces `dist/Sweep.app`. If the local signing certificate is missing it
-falls back to ad-hoc and says so -- the app still works, but Full Disk Access
+falls back to ad-hoc and says so. The app still works, but Full Disk Access
 has to be granted again.

@@ -99,7 +99,7 @@ private struct ResultsHeader: View {
         guard model.totalSpace > 0 else { return "" }
         let percent = Double(model.foundTotal) / Double(model.totalSpace) * 100
         guard percent >= 0.5 else { return "" }
-        return String(format: " — about %.0f%% of your drive", percent)
+        return String(format: ", about %.0f%% of your drive", percent)
     }
 }
 
@@ -405,7 +405,7 @@ private struct SystemJunkPanel: View {
                     .fixedSize(horizontal: false, vertical: true)
 
                 if case .cancelled = model.systemJunkStatus {
-                    Text("Cancelled — nothing was touched.")
+                    Text("Cancelled. Nothing was touched.")
                         .font(.system(size: 11.5))
                         .foregroundStyle(.white.opacity(0.45))
                 }
@@ -741,12 +741,12 @@ private struct ActionBar: View {
             return "\(formatBytes(model.permanentSelectedTotal)) of this is already in your Trash and will be erased permanently. Everything else moves to the Trash and stays recoverable."
         case .trash:
             if model.section == .applications {
-                return "The app and its support files go to the Trash. System-level files — launch daemons, privileged helpers and install receipts — live outside your home folder and need your admin password, so they are the second option."
+                return "The app and its support files go to the Trash. System-level files include launch daemons, privileged helpers and install receipts. They need your admin password."
             }
             if model.deletesEveryCopyOfDuplicate {
                 return "Every copy in at least one duplicate set is selected. No copy will remain, but everything goes to the Trash and can be restored until you empty it."
             }
-            return "Nothing is erased — you can put any of it back until you empty the Trash."
+            return "Nothing is erased. You can restore it until you empty the Trash."
         }
     }
 
@@ -768,7 +768,7 @@ private struct ActionBar: View {
     private var hint: String {
         switch model.removalKind {
         case .permanent:
-            return "Already in the Trash — cleaning these erases them for good."
+            return "These are already in the Trash. Cleaning erases them for good."
         case .mixed:
             return "Mostly recoverable, but \(formatBytes(model.permanentSelectedTotal)) in the Trash will be erased for good."
         case .disable:
@@ -777,10 +777,10 @@ private struct ActionBar: View {
             switch model.section {
             case .applications: return "Removes the app plus its leftover support files."
             case .duplicates:   return model.deletesEveryCopyOfDuplicate
-                ? "Every copy in a set is selected — none will remain."
+                ? "Every copy in a set is selected. None will remain."
                 : "Sweep recommends one copy, but you can select and remove any or all copies."
             case .spaceLens:    return "Tick a folder to remove it. It goes to the Trash like everything else."
-            default:            return "Items go to the Trash — recoverable until you empty it."
+            default:            return "Items stay recoverable in the Trash until you empty it."
             }
         }
     }

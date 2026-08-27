@@ -49,7 +49,7 @@ enum Section: String, CaseIterable, Identifiable {
 
     var blurb: String {
         switch self {
-        case .smartCare:    return "Every check at once — junk, leftovers, startup items, duplicates and big files."
+        case .smartCare:    return "Checks junk, leftovers, startup items, duplicates and big files in one pass."
         case .cleanup:      return "Caches, logs and build leftovers you will never miss."
         case .performance:  return "Stop things you never asked for from launching behind your back."
         case .duplicates:   return "The same file saved four times, found and matched byte for byte."

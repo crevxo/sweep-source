@@ -14,7 +14,7 @@ enum FileExplainer {
         var label: String {
             switch self {
             case .safe:     return "Safe to remove"
-            case .rebuilds: return "Removable — the app rebuilds it"
+            case .rebuilds: return "Removable; the app rebuilds it"
             case .caution:  return "Check before removing"
             }
         }
@@ -179,7 +179,7 @@ enum FileExplainer {
         case .userFile:             what = "file"
         }
         guard let app else { return what.prefix(1).uppercased() + what.dropFirst() }
-        return "\(app) — \(what)"
+        return "\(app): \(what)"
     }
 
     // MARK: - The actual explanation
@@ -193,7 +193,7 @@ enum FileExplainer {
         if isOwnerInstalled == false {
             return (
                 "\(owner) left this behind. The app itself is no longer installed on your Mac.",
-                "Nothing uses it. Removing it frees the space for good — unless you plan to reinstall \(owner) and want its old settings back.",
+                "Nothing uses it. Keep it only if you plan to reinstall \(owner) and want its old settings back.",
                 .safe
             )
         }
@@ -205,7 +205,7 @@ enum FileExplainer {
                     .rebuilds)
         case .browserCache:
             return ("Cached pages, images and scripts from sites you have visited.",
-                    "Sites reload their content next visit. You stay signed in — logins live elsewhere.",
+                    "Sites reload their content next visit. Logins live elsewhere, so you stay signed in.",
                     .rebuilds)
         case .packageCache:
             return ("Downloaded packages kept so reinstalling does not re-download them.",
@@ -220,12 +220,12 @@ enum FileExplainer {
                     "\(owner) opens with fresh windows next time instead of restoring your last session.",
                     .safe)
         case .preferences:
-            return ("\(owner)'s settings — your preferences for this app.",
+            return ("\(owner)'s settings and preferences.",
                     "\(owner) resets to defaults. Not dangerous, but you will have to set it up again.",
                     .caution)
         case .container:
             return ("The private folder a sandboxed app keeps everything in, including its own documents.",
-                    "This can hold real content, not just cache. Removing it resets \(owner) completely.",
+                    "This may contain documents or settings. Removing it resets \(owner) completely.",
                     .caution)
         case .groupContainer:
             return ("Data \(owner) shares between its main app and its helpers or extensions.",
@@ -244,7 +244,7 @@ enum FileExplainer {
                     "That background item stops launching. The app still works when you open it yourself.",
                     .caution)
         case .derivedData:
-            return ("Xcode's build products — compiled output and indexes for a project.",
+            return ("Xcode's compiled output and indexes for a project.",
                     "Xcode rebuilds from source. Your next build is slow; nothing is lost.",
                     .safe)
         case .deviceSupport:
@@ -261,7 +261,7 @@ enum FileExplainer {
                     .caution)
         case .trashed:
             return ("Something already in your Trash, waiting to be erased.",
-                    "This is the last step — it is erased permanently and cannot be recovered.",
+                    "This erases the file permanently and cannot be undone.",
                     .caution)
         case .installer:
             return ("An installer for an app, kept after installing.",
@@ -272,7 +272,7 @@ enum FileExplainer {
                     "It is incomplete and cannot be resumed. Download the file again if you still want it.",
                     .safe)
         case .userFile:
-            return ("A file in your home folder — this is your own content, not something an app generated.",
+            return ("A file in your home folder. This is your content, not something an app generated.",
                     "It goes to the Trash. Only you know whether you still need it.",
                     .caution)
         }

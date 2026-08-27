@@ -85,7 +85,7 @@ enum OrphanScanner {
             groups.append(ScanGroup(
                 name: "Leftovers From Known Apps",
                 icon: "checkmark.seal.fill",
-                note: "Matched against Homebrew's curated list — these belong to apps you no longer have.",
+                note: "Homebrew lists these files under apps you no longer have.",
                 items: caskOrphans
             ))
         }
@@ -110,7 +110,7 @@ enum OrphanScanner {
 
     // MARK: - What is installed
 
-    /// Every app bundle Spotlight knows about, not just the ones in /Applications — otherwise
+    /// Every app bundle Spotlight knows about, including apps outside /Applications. Otherwise,
     /// anything installed by Homebrew or living in a subfolder looks abandoned.
     private static func installedAppPaths() -> [URL] {
         let process = Process()

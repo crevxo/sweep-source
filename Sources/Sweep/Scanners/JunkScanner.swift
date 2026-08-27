@@ -166,7 +166,7 @@ enum JunkScanner {
             JunkRule(
                 name: "Trash Bins",
                 icon: "trash.fill",
-                note: "Permanent — there is nowhere further for these to go.",
+                note: "Permanent. These files are already in the Trash.",
                 sources: [.childrenOf(h.appending(path: ".Trash"))],
                 onByDefault: false,
                 permanentDelete: true
@@ -195,7 +195,7 @@ enum JunkScanner {
             JunkRule(
                 name: "Docker & VM Images",
                 icon: "cube.box.fill",
-                note: "VM disks. Off by default — holds your images and volumes.",
+                note: "VM disks. Off by default because they hold your images and volumes.",
                 sources: [
                     .single(h.appending(path: "Library/Containers/com.docker.docker/Data/vms")),
                     .single(h.appending(path: ".orbstack/data")),

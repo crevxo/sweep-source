@@ -305,7 +305,7 @@ struct ScanningView: View {
 
 // MARK: - Finish screen
 
-/// The ending people actually remember: what they got back, not what was wrong.
+/// Reports what was removed and how much space is still waiting in the Trash.
 struct CompletionView: View {
     @Environment(AppModel.self) private var model
     let summary: CleanupSummary
