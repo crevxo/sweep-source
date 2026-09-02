@@ -128,9 +128,11 @@ enum Sound {
     static func scanComplete() {
         guard enabled else { return }
         if let file = assignment(for: .scanComplete) { preview(file); return }
+        // Exactly two notes, a fifth apart, the second arriving cleanly after the first
+        // has settled rather than overlapping it — that overlap was reading as a third pitch.
         play([
-            Voice(fundamental: 174.61, duration: 3.0, level: 0.65, attack: 0.52, air: 0.55),
-            Voice(fundamental: 261.63, duration: 3.2, offset: 0.45, level: 0.5, attack: 0.5, air: 0.5)
+            Voice(fundamental: 196.00, duration: 1.7, level: 0.65, attack: 0.4, air: 0.9),
+            Voice(fundamental: 293.66, duration: 1.9, offset: 0.5, level: 0.55, attack: 0.4, air: 0.85)
         ])
     }
 
@@ -138,9 +140,10 @@ enum Sound {
     static func cleanComplete() {
         guard enabled else { return }
         if let file = assignment(for: .cleanComplete) { preview(file); return }
+        // Same shape as scanComplete, a step lower.
         play([
-            Voice(fundamental: 130.81, duration: 2.8, level: 0.7, attack: 0.58, air: 0.5),
-            Voice(fundamental: 196.00, duration: 3.0, offset: 0.4, level: 0.5, attack: 0.54, air: 0.45)
+            Voice(fundamental: 174.61, duration: 1.8, level: 0.65, attack: 0.44, air: 0.85),
+            Voice(fundamental: 261.63, duration: 2.0, offset: 0.5, level: 0.55, attack: 0.44, air: 0.8)
         ])
     }
 
