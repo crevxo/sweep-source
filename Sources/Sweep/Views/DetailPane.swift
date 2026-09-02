@@ -262,8 +262,24 @@ struct ScanningView: View {
             // The artwork carries the screen; progress reads as a capsule bar, which is the
             // same shape the sidebar gauge, health rows and memory card already use. A ring
             // wrapped around a squircle fits neither shape well.
-            HeroArt(section: model.section, floats: false)
-                .frame(width: 230, height: 230)
+            // A slow pulse behind the artwork. Progress that only ticks forward every few
+            // seconds reads as stalled; something always moving reads as working.
+            TimelineView(.animation) { context in
+                let phase = context.date.timeIntervalSinceReferenceDate
+                let breathe = (sin(phase * 1.6) + 1) / 2
+
+                ZStack {
+                    Circle()
+                        .fill(accent.opacity(0.16 + breathe * 0.14))
+                        .frame(width: 210, height: 210)
+                        .blur(radius: 45)
+
+                    HeroArt(section: model.section, floats: false)
+                        .frame(width: 230, height: 230)
+                        .scaleEffect(0.985 + breathe * 0.03)
+                }
+            }
+            .frame(width: 230, height: 230)
 
             VStack(spacing: 14) {
                 Text("Looking through your Mac")
@@ -274,24 +290,60 @@ struct ScanningView: View {
                     Capsule()
                         .fill(.white.opacity(0.15))
 
-                    if tick.isDeterminate {
-                        GeometryReader { geo in
+                    // A highlight crossing the whole track, under the fill. Early in a scan
+                    // the filled part is only a few pixels wide, so a sheen confined to it
+                    // would have nowhere to travel and the bar would look frozen.
+                    GeometryReader { geo in
+                        TimelineView(.animation) { context in
+                            let sweep = context.date.timeIntervalSinceReferenceDate * 0.55
+                            let progress = sweep.truncatingRemainder(dividingBy: 1)
                             Capsule()
-                                .fill(accent)
-                                .frame(width: max(6, geo.size.width * tick.fraction))
-                                .animation(.easeInOut(duration: 0.35), value: tick.fraction)
-                        }
-                    } else {
-                        // Nothing to measure, so a travelling segment shows it is still working.
-                        GeometryReader { geo in
-                            Capsule()
-                                .fill(accent)
-                                .frame(width: geo.size.width * 0.3)
-                                .offset(x: spin ? geo.size.width * 0.7 : 0)
-                                .animation(
-                                    .easeInOut(duration: 1.1).repeatForever(autoreverses: true),
-                                    value: spin
+                                .fill(
+                                    LinearGradient(
+                                        colors: [.clear, .white.opacity(0.22), .clear],
+                                        startPoint: .leading, endPoint: .trailing
+                                    )
                                 )
+                                .frame(width: 90)
+                                .offset(x: (geo.size.width + 90) * progress - 90)
+                        }
+                    }
+                    .clipShape(Capsule())
+
+                    GeometryReader { geo in
+                        TimelineView(.animation) { context in
+                            let phase = context.date.timeIntervalSinceReferenceDate
+
+                            if tick.isDeterminate {
+                                let width = max(6, geo.size.width * tick.fraction)
+                                Capsule()
+                                    .fill(accent)
+                                    .frame(width: width)
+                                    // A sheen travelling along the filled part, so the bar is
+                                    // never completely still between progress updates.
+                                    .overlay(alignment: .leading) {
+                                        Capsule()
+                                            .fill(
+                                                LinearGradient(
+                                                    colors: [.clear, .white.opacity(0.55), .clear],
+                                                    startPoint: .leading, endPoint: .trailing
+                                                )
+                                            )
+                                            .frame(width: 70)
+                                            .offset(x: (phase * 150).truncatingRemainder(dividingBy: width + 70) - 70)
+                                            .clipShape(Capsule())
+                                    }
+                                    .clipShape(Capsule())
+                                    .animation(.easeInOut(duration: 0.35), value: tick.fraction)
+                            } else {
+                                // Nothing to measure, so a segment sweeps back and forth.
+                                let travel = geo.size.width * 0.7
+                                let swing = (sin(phase * 1.9) + 1) / 2
+                                Capsule()
+                                    .fill(accent)
+                                    .frame(width: geo.size.width * 0.3)
+                                    .offset(x: travel * swing)
+                            }
                         }
                     }
                 }
