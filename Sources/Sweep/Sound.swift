@@ -79,7 +79,7 @@ enum Sound {
     static func preview(_ file: String) {
         guard let url = Bundle.main.url(forResource: file, withExtension: "ogg"),
               let player = try? AVAudioPlayer(contentsOf: url) else { return }
-        player.volume = 0.6
+        player.volume = 0.28
         filePlayers.removeAll { !$0.isPlaying }
         filePlayers.append(player)
         player.play()
