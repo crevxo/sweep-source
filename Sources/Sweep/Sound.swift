@@ -79,7 +79,7 @@ enum Sound {
     static func preview(_ file: String) {
         guard let url = Bundle.main.url(forResource: file, withExtension: "ogg"),
               let player = try? AVAudioPlayer(contentsOf: url) else { return }
-        player.volume = 0.28
+        player.volume = 0.13
         filePlayers.removeAll { !$0.isPlaying }
         filePlayers.append(player)
         player.play()
@@ -248,7 +248,7 @@ enum Sound {
         if !started {
             engine.attach(player)
             engine.connect(player, to: engine.mainMixerNode, format: format)
-            engine.mainMixerNode.outputVolume = 0.19
+            engine.mainMixerNode.outputVolume = 0.10
             guard (try? engine.start()) != nil else { return }
             player.play()
             started = true

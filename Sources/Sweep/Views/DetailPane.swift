@@ -223,7 +223,8 @@ struct ScanButton: View {
         let accent = model.section.accent
 
         Button {
-            Sound.clickDown()
+            // scan() itself plays scanStart() a moment later, so a click here would stack
+            // two attacks back to back right at the start — that doubling read as harsh.
             model.scan()
         } label: {
             ZStack {
