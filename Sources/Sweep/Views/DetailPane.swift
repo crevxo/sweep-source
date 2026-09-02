@@ -121,15 +121,21 @@ struct HeroView: View {
 struct HeroArt: View {
     let section: Section
     var tilt: CGSize = .zero
+    /// The idle screen breathes; the scanning screen sits still inside its progress ring.
+    var floats: Bool = true
 
     var body: some View {
-        // The bob is derived from the clock rather than a repeatForever animation: SwiftUI
-        // cancels repeating animations when another one touches the same view, so hovering
-        // used to stop the float dead and it never started again.
-        TimelineView(.animation) { context in
-            let seconds = context.date.timeIntervalSinceReferenceDate
-            let bob = sin(seconds * 2 * .pi / 3.4) * 9
-            art(bob: bob)
+        if floats {
+            // The bob is derived from the clock rather than a repeatForever animation: SwiftUI
+            // cancels repeating animations when another one touches the same view, so hovering
+            // used to stop the float dead and it never started again.
+            TimelineView(.animation) { context in
+                let seconds = context.date.timeIntervalSinceReferenceDate
+                let bob = sin(seconds * 2 * .pi / 3.4) * 9
+                art(bob: bob)
+            }
+        } else {
+            art(bob: 0)
         }
     }
 
@@ -253,48 +259,53 @@ struct ScanningView: View {
 
             Spacer()
 
-            ZStack {
-                Circle()
-                    .stroke(.white.opacity(0.14), lineWidth: 6)
-                    .frame(width: 132, height: 132)
+            // The artwork carries the screen; progress reads as a capsule bar, which is the
+            // same shape the sidebar gauge, health rows and memory card already use. A ring
+            // wrapped around a squircle fits neither shape well.
+            HeroArt(section: model.section, floats: false)
+                .frame(width: 230, height: 230)
 
-                // A known length where we have one, a moving arc where we do not.
-                Circle()
-                    .trim(from: 0, to: tick.isDeterminate ? max(0.02, tick.fraction) : 0.24)
-                    .stroke(
-                        LinearGradient(colors: [accent, accent.opacity(0.35)], startPoint: .top, endPoint: .bottom),
-                        style: StrokeStyle(lineWidth: 6, lineCap: .round)
-                    )
-                    .frame(width: 132, height: 132)
-                    .rotationEffect(.degrees(tick.isDeterminate ? -90 : (spin ? 360 : 0)))
-                    .animation(
-                        tick.isDeterminate
-                            ? .easeInOut(duration: 0.35)
-                            : .linear(duration: 1.1).repeatForever(autoreverses: false),
-                        value: tick.isDeterminate ? tick.fraction : (spin ? 1 : 0)
-                    )
-
-                if tick.isDeterminate {
-                    Text("\(Int(tick.fraction * 100))%")
-                        .font(.system(size: 24, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .monospacedDigit()
-                } else {
-                    Image(systemName: model.section.icon)
-                        .font(.system(size: 34, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.9))
-                }
-            }
-
-            VStack(spacing: 7) {
+            VStack(spacing: 14) {
                 Text("Looking through your Mac")
                     .font(.system(size: 26, weight: .semibold))
                     .foregroundStyle(.white)
+
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(.white.opacity(0.15))
+
+                    if tick.isDeterminate {
+                        GeometryReader { geo in
+                            Capsule()
+                                .fill(accent)
+                                .frame(width: max(6, geo.size.width * tick.fraction))
+                                .animation(.easeInOut(duration: 0.35), value: tick.fraction)
+                        }
+                    } else {
+                        // Nothing to measure, so a travelling segment shows it is still working.
+                        GeometryReader { geo in
+                            Capsule()
+                                .fill(accent)
+                                .frame(width: geo.size.width * 0.3)
+                                .offset(x: spin ? geo.size.width * 0.7 : 0)
+                                .animation(
+                                    .easeInOut(duration: 1.1).repeatForever(autoreverses: true),
+                                    value: spin
+                                )
+                        }
+                    }
+                }
+                .frame(width: 260, height: 6)
+
                 Text(tick.label)
                     .font(.system(size: 13))
                     .foregroundStyle(.white.opacity(0.62))
                     .lineLimit(1)
+                    .truncationMode(.middle)
                     .frame(maxWidth: 420)
+                    // This label changes many times a second. Inherited animation cross-fades
+                    // each change, so two file names render on top of each other mid-fade.
+                    .transaction { $0.animation = nil }
             }
 
             Spacer()

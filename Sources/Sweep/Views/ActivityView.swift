@@ -24,6 +24,8 @@ struct ActivityView: View {
                     RecentActivityCard()
                 }
 
+                RemovalCard()
+
                 RecommendationsCard()
             }
             .padding(.horizontal, 30)
@@ -505,6 +507,45 @@ private struct RecommendationsCard: View {
                     .padding(11)
                     .background(.white.opacity(0.05))
                     .glassCard(11)
+                }
+            }
+        }
+    }
+}
+
+/// The one setting that changes how destructive every other feature is, so it says plainly
+/// what it costs rather than sitting as a bare switch.
+private struct RemovalCard: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var model = model
+
+        Card(title: "How Sweep Removes Things", icon: "trash.fill") {
+            VStack(alignment: .leading, spacing: 12) {
+                Toggle(isOn: $model.deletePermanently) {
+                    Text("Delete permanently instead of moving to the Trash")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.white.opacity(0.9))
+                }
+                .toggleStyle(.switch)
+                .tint(model.deletePermanently ? Color(hex: 0xFF6B6B) : model.section.accent)
+
+                if model.deletePermanently {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Color(hex: 0xFF6B6B))
+                        Text("Nothing Sweep removes can be recovered. The Trash is the only safety net the app has, and this turns it off.")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.white.opacity(0.7))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                } else {
+                    Text("Everything goes to the Trash, so you can put it back until you empty it. Emptying the Trash itself is always permanent.")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.white.opacity(0.55))
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }

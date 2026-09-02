@@ -718,7 +718,10 @@ private struct ActionBar: View {
             if model.deletesEveryCopyOfDuplicate {
                 return "Delete every copy in this set?"
             }
-            return "Move \(size) to the Trash?"
+            // The dialog must describe what the setting actually does, not the default.
+            return model.deletePermanently
+                ? "Permanently delete \(size)?"
+                : "Move \(size) to the Trash?"
         }
     }
 
@@ -727,7 +730,7 @@ private struct ActionBar: View {
         case .disable:   return "Disable"
         case .permanent: return "Erase Permanently"
         case .mixed:     return "Clean"
-        case .trash:     return "Move to Trash"
+        case .trash:     return model.deletePermanently ? "Delete Permanently" : "Move to Trash"
         }
     }
 
@@ -740,6 +743,12 @@ private struct ActionBar: View {
         case .mixed:
             return "\(formatBytes(model.permanentSelectedTotal)) of this is already in your Trash and will be erased permanently. Everything else moves to the Trash and stays recoverable."
         case .trash:
+            if model.deletePermanently {
+                if model.deletesEveryCopyOfDuplicate {
+                    return "Every copy in at least one duplicate set is selected, and permanent deletion is turned on. Nothing will remain and none of it can be recovered."
+                }
+                return "Permanent deletion is turned on, so this skips the Trash entirely. None of it can be recovered."
+            }
             if model.section == .applications {
                 return "The app and its support files go to the Trash. System-level files include launch daemons, privileged helpers and install receipts. They need your admin password."
             }
@@ -779,8 +788,12 @@ private struct ActionBar: View {
             case .duplicates:   return model.deletesEveryCopyOfDuplicate
                 ? "Every copy in a set is selected. None will remain."
                 : "Sweep recommends one copy, but you can select and remove any or all copies."
-            case .spaceLens:    return "Tick a folder to remove it. It goes to the Trash like everything else."
-            default:            return "Items stay recoverable in the Trash until you empty it."
+            case .spaceLens:    return model.deletePermanently
+                ? "Tick a folder to remove it. Permanent deletion is on, so it will not be recoverable."
+                : "Tick a folder to remove it. It goes to the Trash like everything else."
+            default:            return model.deletePermanently
+                ? "Permanent deletion is on. Removed items skip the Trash and cannot be recovered."
+                : "Items stay recoverable in the Trash until you empty it."
             }
         }
     }

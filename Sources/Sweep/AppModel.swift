@@ -86,6 +86,13 @@ final class AppModel {
         case failed(String)
     }
 
+    /// Off by default and deliberately opt-in: with this on, nothing Sweep removes can be
+    /// recovered from the Trash. The Trash is the app's main safety net, so turning it off
+    /// is the user's call to make explicitly.
+    var deletePermanently: Bool = UserDefaults.standard.bool(forKey: "sweep.deletePermanently") {
+        didSet { UserDefaults.standard.set(deletePermanently, forKey: "sweep.deletePermanently") }
+    }
+
     var systemJunk: [PrivilegedHelper.Entry] = []
     var systemJunkStatus: SystemJunkStatus = .idle
     var systemJunkSelected: Set<String> = []
@@ -416,6 +423,15 @@ final class AppModel {
     // MARK: - Cleaning
 
     /// Everything goes to the Trash except the Trash itself, so mistakes stay recoverable.
+    /// Removes a single path the way the user has asked for: to the Trash by default, or
+    /// permanently when they have opted in. Items already in the Trash are always erased,
+    /// since there is nowhere further for them to go.
+    private func remove(_ url: URL, alreadyInTrash: Bool) -> Bool {
+        (alreadyInTrash || deletePermanently)
+            ? FileUtils.deleteOutright(url)
+            : FileUtils.moveToTrash(url)
+    }
+
     func clean() {
         var freed: Int64 = 0
         var removed = 0
@@ -431,9 +447,9 @@ final class AppModel {
                 // The displayed size may have been cut short by the scan's 45 second budget,
                 // so measure properly now that the user has committed to removing it.
                 let size = FileUtils.size(of: node.url)
-                if FileUtils.moveToTrash(node.url) {
+                if remove(node.url, alreadyInTrash: false) {
                     freed += size
-                    trashed += size
+                    if !deletePermanently { trashed += size }
                     removed += 1
                 }
             }
@@ -449,11 +465,15 @@ final class AppModel {
                 // its files first just means they reappear moments later.
                 AppScanner.quitIfRunning(app.url)
 
-                var ok = FileUtils.moveToTrash(app.url)
+                var ok = remove(app.url, alreadyInTrash: false)
                 for leftover in app.leftovers where !SafetyList.isProtected(leftover) {
-                    if FileUtils.moveToTrash(leftover) { leftoverCount += 1; ok = true }
+                    if remove(leftover, alreadyInTrash: false) { leftoverCount += 1; ok = true }
                 }
-                if ok { freed += app.totalSize; trashed += app.totalSize; removed += 1 }
+                if ok {
+                    freed += app.totalSize
+                    if !deletePermanently { trashed += app.totalSize }
+                    removed += 1
+                }
             }
             detail = leftoverCount > 0
                 ? "\(removed) app\(removed == 1 ? "" : "s") and \(leftoverCount) leftover file\(leftoverCount == 1 ? "" : "s") they had scattered around your Library."
@@ -496,9 +516,7 @@ final class AppModel {
                     for target in [item.url] + item.extraURLs {
                         guard !SafetyList.isProtected(target) else { blocked += 1; continue }
                         let size = FileUtils.size(of: target, deadline: Date().addingTimeInterval(3))
-                        let gone = item.permanentDelete
-                            ? FileUtils.deleteOutright(target)
-                            : FileUtils.moveToTrash(target)
+                        let gone = remove(target, alreadyInTrash: item.permanentDelete)
                         if gone {
                             actuallyFreed += size
                             anyRemoved = true
@@ -508,7 +526,7 @@ final class AppModel {
                     if anyRemoved {
                         freed += actuallyFreed
                         removed += 1
-                        if !item.permanentDelete { trashed += actuallyFreed }
+                        if !item.permanentDelete && !deletePermanently { trashed += actuallyFreed }
                     } else {
                         survivors.append(item)
                     }
@@ -628,11 +646,16 @@ final class AppModel {
         }
     }
 
-    /// True when the current duplicate selection would remove every copy in at least one set.
+    /// True when the selection would remove every copy in at least one duplicate set.
+    ///
+    /// Scoped by whether the group actually is a duplicate set, not by which section is on
+    /// screen. Smart Care shows junk groups alongside duplicates, and a fully ticked cache
+    /// group is the normal, safe case rather than something to warn about.
     var deletesEveryCopyOfDuplicate: Bool {
-        guard section == .duplicates || section == .smartCare else { return false }
-        return currentGroups.contains { group in
-            group.items.count > 1 && group.items.allSatisfy(\.selected)
+        currentGroups.contains { group in
+            group.items.count > 1
+                && group.items.contains(where: \.isKeeper)
+                && group.items.allSatisfy(\.selected)
         }
     }
 
