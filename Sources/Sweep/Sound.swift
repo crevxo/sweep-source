@@ -121,7 +121,7 @@ enum Sound {
     static func scanStart() {
         guard enabled else { return }
         if let file = assignment(for: .scanStart) { preview(file); return }
-        play([Voice(fundamental: 174.61, duration: 2.6, level: 0.65, attack: 0.55, air: 0.55)])
+        play([Voice(fundamental: 698.46, duration: 2.6, level: 0.65, attack: 0.55, air: 0.9)])
     }
 
     /// Two notes a fifth apart, the second drifting in well after the first.
@@ -151,7 +151,7 @@ enum Sound {
     static func removed() {
         guard enabled else { return }
         if let file = assignment(for: .removed) { preview(file); return }
-        play([Voice(fundamental: 146.83, duration: 2.3, level: 0.5, attack: 0.56, air: 0.5)])
+        play([Voice(fundamental: 587.33, duration: 2.3, level: 0.5, attack: 0.56, air: 0.85)])
     }
 
     /// Low and dark, so a failure never sounds like a success.
@@ -159,8 +159,8 @@ enum Sound {
         guard enabled else { return }
         if let file = assignment(for: .failed) { preview(file); return }
         play([
-            Voice(fundamental: 110.00, duration: 2.2, level: 0.6, attack: 0.4, air: 0.4),
-            Voice(fundamental: 87.31, duration: 2.4, offset: 0.2, level: 0.45, attack: 0.42, air: 0.4)
+            Voice(fundamental: 293.66, duration: 2.2, level: 0.6, attack: 0.4, air: 0.6),
+            Voice(fundamental: 246.94, duration: 2.4, offset: 0.2, level: 0.45, attack: 0.42, air: 0.55)
         ])
     }
 
@@ -169,13 +169,13 @@ enum Sound {
     static func clickDown() {
         guard enabled else { return }
         if let file = assignment(for: .click) { preview(file); return }
-        play([Voice(fundamental: 293.66, duration: 0.28, level: 0.16, attack: 0.28, air: 0.55)])
+        play([Voice(fundamental: 440.00, duration: 0.28, level: 0.16, attack: 0.28, air: 0.85)])
     }
 
     static func clickUp() {
         guard enabled else { return }
         if let file = assignment(for: .click) { preview(file); return }
-        play([Voice(fundamental: 392.00, duration: 0.26, level: 0.13, attack: 0.26, air: 0.55)])
+        play([Voice(fundamental: 587.33, duration: 0.26, level: 0.13, attack: 0.26, air: 0.85)])
     }
 
     // MARK: - Synthesis
