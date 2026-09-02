@@ -31,18 +31,19 @@ enum Sound {
 
     nonisolated static let sampleRate: Double = 44_100
 
-    /// Consonant partials — octaves, a fifth, and a quiet shimmer on top. The upper voices
-    /// fade a little faster than the fundamental, which keeps the tail warm while the opening
-    /// still sounds open rather than dull.
+    /// Almost a pure tone. A stack of loud harmonics sustaining together is what a reed
+    /// instrument is, which is why the previous set sounded like a harmonica — it had a fifth
+    /// and a twelfth at nearly half the strength of the fundamental. The reference sounds
+    /// carry three partials at most, with everything above the octave barely present.
     nonisolated private static let partials: [(ratio: Double, level: Double, decay: Double)] = [
-        (0.50, 0.55, 0.8),
-        (1.00, 1.00, 1.0),
-        (1.50, 0.42, 1.3),
-        (2.00, 0.50, 1.5),
-        (3.00, 0.20, 2.1),
-        (4.00, 0.14, 2.6),
-        (6.00, 0.05, 3.4)
+        (1.00, 1.00, 0.9),
+        (2.00, 0.13, 1.6),
+        (3.00, 0.035, 2.4)
     ]
+
+    /// Two copies a hair apart in pitch beat slowly against each other. That slow shimmer is
+    /// where warmth comes from in a soft pad, rather than from piling on harmonics.
+    nonisolated private static let detune = 1.0022
 
     // MARK: - The sounds
 
@@ -113,11 +114,14 @@ enum Sound {
                 var sample = 0.0
                 var total = 0.0
                 for partial in partials {
-                    // Upper voices thin out sooner, so the tail settles rather than staying busy.
                     let fade = exp(-partial.decay * time * 0.55)
                     let lift = partial.ratio > 1 ? pow(voice.air, log2(partial.ratio)) : 1
                     let level = partial.level * lift
-                    sample += sin(2 * .pi * voice.fundamental * partial.ratio * time) * level * fade
+                    let frequency = voice.fundamental * partial.ratio
+
+                    // Paired detuned copies rather than extra harmonics.
+                    sample += sin(2 * .pi * frequency * time) * level * fade * 0.5
+                    sample += sin(2 * .pi * frequency * detune * time) * level * fade * 0.5
                     total += level
                 }
                 sample /= max(total, 0.0001)
