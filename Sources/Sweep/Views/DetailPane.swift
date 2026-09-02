@@ -3,6 +3,11 @@ import SwiftUI
 struct DetailPane: View {
     @Environment(AppModel.self) private var model
 
+    /// Lets the hero squircle be treated as one continuous element as it moves from the
+    /// opening screen into the middle of the scanning ring, instead of one view leaving and
+    /// an unrelated one arriving.
+    @Namespace private var heroShape
+
     var body: some View {
         VStack(spacing: 0) {
             if !model.hasFullDiskAccess {
@@ -21,11 +26,13 @@ struct DetailPane: View {
                 } else {
                     switch model.currentState {
                     case .idle:
-                        HeroView()
-                            .transition(.paneChange)
+                        HeroView(heroShape: heroShape)
+                            // Only the surrounding text fades; the squircle itself is handed
+                            // over by the matched geometry below.
+                            .transition(.opacity)
                     case .scanning(let tick):
-                        ScanningView(tick: tick)
-                            .transition(.paneChange)
+                        ScanningView(tick: tick, heroShape: heroShape)
+                            .transition(.opacity)
                     case .done:
                         ResultsPane()
                             .transition(.paneChange)
@@ -63,6 +70,7 @@ extension AnyTransition {
 
 struct HeroView: View {
     @Environment(AppModel.self) private var model
+    var heroShape: Namespace.ID
 
     /// Cursor position across the pane, normalised to -1...1 on each axis.
     @State private var tilt: CGSize = .zero
@@ -76,6 +84,7 @@ struct HeroView: View {
                 HStack(spacing: 60) {
                     HeroArt(section: section, tilt: tilt)
                         .frame(width: 300, height: 300)
+                        .matchedGeometryEffect(id: "heroSquircle", in: heroShape)
                         .onContinuousHover(coordinateSpace: .local) { phase in
                             switch phase {
                             case .active(let point):
@@ -251,6 +260,7 @@ struct ScanButton: View {
 struct ScanningView: View {
     @Environment(AppModel.self) private var model
     let tick: ScanTick
+    var heroShape: Namespace.ID
     @State private var spin = false
 
     var body: some View {
@@ -294,6 +304,7 @@ struct ScanningView: View {
 
                     HeroArt(section: model.section, floats: false)
                         .frame(width: 230, height: 230)
+                        .matchedGeometryEffect(id: "heroSquircle", in: heroShape)
                         .scaleEffect(0.985 + breathe * 0.03)
                 }
             }
