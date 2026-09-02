@@ -91,11 +91,11 @@ enum Section: String, CaseIterable, Identifiable {
         case .performance:
             return [Color(hex: 0x7A3410), Color(hex: 0xC2410C), Color(hex: 0x3D1A06)]
         case .duplicates:
-            return [Color(hex: 0x0F3D6E), Color(hex: 0x1D6FA5), Color(hex: 0x07223D)]
+            return [Color(hex: 0x7A1032), Color(hex: 0xC0234E), Color(hex: 0x3D0819)]
         case .applications:
             return [Color(hex: 0x123A78), Color(hex: 0x1E5FB0), Color(hex: 0x0A1F44)]
         case .largeFiles:
-            return [Color(hex: 0x7A3410), Color(hex: 0xB5581A), Color(hex: 0x3D1A06)]
+            return [Color(hex: 0x6E6318), Color(hex: 0xB5A62B), Color(hex: 0x302B08)]
         case .spaceLens:
             return [Color(hex: 0x0B4F55), Color(hex: 0x11838C), Color(hex: 0x052A2E)]
         case .activity:
@@ -109,9 +109,9 @@ enum Section: String, CaseIterable, Identifiable {
         case .smartCare:    return Color(hex: 0xC65CFF)
         case .cleanup:      return Color(hex: 0x39D96B)
         case .performance:  return Color(hex: 0xFF7A3D)
-        case .duplicates:   return Color(hex: 0x49B6F5)
+        case .duplicates:   return Color(hex: 0xFF6B8F)
         case .applications: return Color(hex: 0x4FA3FF)
-        case .largeFiles:   return Color(hex: 0xFF9F45)
+        case .largeFiles:   return Color(hex: 0xF2E06B)
         case .spaceLens:    return Color(hex: 0x35D6DE)
         case .activity:     return Color(hex: 0x8B7BFF)
         }
@@ -119,12 +119,37 @@ enum Section: String, CaseIterable, Identifiable {
 }
 
 extension Color {
+    /// How vivid the whole app reads. Every colour in Sweep is defined through `init(hex:)`,
+    /// so this single number lifts all of them together rather than needing two dozen hexes
+    /// retuned by hand. 1.0 is the raw value; higher is more saturated.
+    static let vividness: Double = 1.14
+
     init(hex: UInt32) {
+        let red   = Double((hex >> 16) & 0xFF) / 255
+        let green = Double((hex >>  8) & 0xFF) / 255
+        let blue  = Double( hex        & 0xFF) / 255
+
+        // Saturation is lifted in HSB so hue and brightness stay exactly where they were.
+        // Scaling the RGB channels directly would darken and shift the colour instead.
+        let maximum = max(red, green, blue)
+        let minimum = min(red, green, blue)
+        let delta = maximum - minimum
+
+        guard delta > 0, maximum > 0 else {
+            self.init(.sRGB, red: red, green: green, blue: blue, opacity: 1)
+            return
+        }
+
+        let saturation = min(1, (delta / maximum) * Color.vividness)
+        // Rebuild the channels around the untouched brightness and hue.
+        let floor = maximum * (1 - saturation)
+        let scale = delta > 0 ? (maximum - floor) / delta : 0
+
         self.init(
             .sRGB,
-            red:   Double((hex >> 16) & 0xFF) / 255,
-            green: Double((hex >>  8) & 0xFF) / 255,
-            blue:  Double( hex        & 0xFF) / 255,
+            red:   floor + (red   - minimum) * scale,
+            green: floor + (green - minimum) * scale,
+            blue:  floor + (blue  - minimum) * scale,
             opacity: 1
         )
     }

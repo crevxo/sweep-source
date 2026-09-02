@@ -143,6 +143,7 @@ final class AppModel {
                 systemJunkSelected = []
                 systemJunkStatus = .done
                 refreshDiskNumbers()
+                Sound.removed()
                 invalidateOtherSections()
                 activity.add(bytes: expected, items: 0, kind: "System Junk")
                 completion = CleanupSummary(
@@ -551,6 +552,7 @@ final class AppModel {
 
         refreshDiskNumbers()
         activity.add(bytes: freed, items: removed, kind: activityKind)
+        if removed > 0 { Sound.removed() }
         invalidateOtherSections()
 
         completion = CleanupSummary(
@@ -585,6 +587,7 @@ final class AppModel {
             }.value
             maintenance[index].running = false
             maintenance[index].finished = ok
+            if ok { Sound.removed() }
         }
     }
 
@@ -702,6 +705,7 @@ final class AppModel {
     func emptyTrash() {
         let freed = FileUtils.emptyTrash()
         refreshDiskNumbers()
+        if freed > 0 { Sound.removed() }
         invalidateOtherSections()
         if var summary = completion {
             summary.pendingInTrash = 0

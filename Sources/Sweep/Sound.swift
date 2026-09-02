@@ -21,35 +21,69 @@ enum Sound {
 
     private static let sampleRate: Double = 44_100
 
-    /// A low swell that lifts slightly, for the moment a scan begins.
+    /// Amplitude shape across the sound, guaranteed to start and end at exactly zero.
+    ///
+    /// The previous version ended on an exponential tail that was still audible when the
+    /// buffer ran out, so every sound stopped on a hard step. A step in the waveform is a
+    /// click, which is what made them sound cut off and buzzy.
+    private static func envelope(at progress: Double) -> Double {
+        // Raised cosine in, so there is no click at the start either.
+        let attackLength = 0.08
+        let attack = progress < attackLength
+            ? (1 - cos(.pi * progress / attackLength)) / 2
+            : 1
+
+        // Natural decay through the body of the sound.
+        let decay = exp(-2.6 * progress)
+
+        // Forced fade across the tail so the last sample really is silence.
+        let releaseStart = 0.55
+        let release: Double
+        if progress > releaseStart {
+            let t = (progress - releaseStart) / (1 - releaseStart)
+            release = (1 + cos(.pi * t)) / 2
+        } else {
+            release = 1
+        }
+
+        return attack * decay * release
+    }
+
+    /// A soft bloom as a scan begins.
     static func scanStart() {
         play(
-            partials: [(110, 1.0), (165, 0.42), (220, 0.2)],
-            duration: 0.85,
-            attack: 0.05,
-            glide: 1.06
+            partials: [(261.63, 1.0), (392.00, 0.5), (523.25, 0.16)],
+            duration: 0.9,
+            glide: 1.03
         )
     }
 
-    /// The same voice resolving upward into a major triad, for a scan finishing.
+    /// The same voice resolving into a major triad as a scan finishes.
     static func scanComplete() {
         play(
-            partials: [(130.81, 0.9), (164.81, 0.6), (196.00, 0.45), (261.63, 0.22)],
-            duration: 1.5,
-            attack: 0.03,
-            glide: 1.0
+            partials: [(261.63, 0.9), (329.63, 0.7), (392.00, 0.55), (523.25, 0.2)],
+            duration: 1.6
+        )
+    }
+
+    /// A short descending pair for anything being removed, so it reads as putting something
+    /// away rather than announcing it.
+    static func removed() {
+        play(
+            partials: [(392.00, 0.9), (261.63, 0.7), (196.00, 0.3)],
+            duration: 0.75,
+            glide: 0.94
         )
     }
 
     // MARK: - Synthesis
 
     /// - partials: frequency in hertz paired with its share of the mix.
-    /// - glide: how far the pitch drifts upward across the sound; 1.0 holds steady.
+    /// - glide: how far the pitch drifts across the sound; 1.0 holds steady.
     private static func play(
         partials: [(frequency: Double, amplitude: Double)],
         duration: Double,
-        attack: Double,
-        glide: Double
+        glide: Double = 1.0
     ) {
         guard enabled else { return }
         guard let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2) else { return }
@@ -57,7 +91,7 @@ enum Sound {
         if !started {
             engine.attach(player)
             engine.connect(player, to: engine.mainMixerNode, format: format)
-            engine.mainMixerNode.outputVolume = 0.34
+            engine.mainMixerNode.outputVolume = 0.3
             guard (try? engine.start()) != nil else { return }
             player.play()
             started = true
@@ -74,22 +108,16 @@ enum Sound {
             let time = Double(frame) / sampleRate
             let progress = Double(frame) / total
 
-            // Slow rise, long exponential tail. The tail is what makes it read as a swell.
-            let rise = min(1, time / attack)
-            let fall = exp(-3.2 * progress)
-            let envelope = rise * fall
-
             var sample = 0.0
             for partial in partials {
                 let frequency = partial.frequency * (1 + (glide - 1) * progress)
                 sample += sin(2 * .pi * frequency * time) * partial.amplitude
             }
-            sample /= Double(partials.count)
+            sample /= partials.reduce(0) { $0 + $1.amplitude }
 
-            // A touch of stereo width, so it sits around the listener rather than dead centre.
-            let value = Float(sample * envelope)
+            let value = Float(sample * envelope(at: progress))
             left[frame] = value
-            right[frame] = value * 0.94
+            right[frame] = value * 0.95
         }
 
         player.scheduleBuffer(buffer, at: nil, options: [], completionHandler: nil)
