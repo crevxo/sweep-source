@@ -121,7 +121,7 @@ enum Sound {
     static func scanStart() {
         guard enabled else { return }
         if let file = assignment(for: .scanStart) { preview(file); return }
-        play([Voice(fundamental: 698.46, duration: 2.6, level: 0.65, attack: 0.55, air: 0.9)])
+        play([Voice(fundamental: 349.23, duration: 2.6, level: 0.65, attack: 0.55, air: 0.68)])
     }
 
     /// Two notes a fifth apart, the second drifting in well after the first.
@@ -131,8 +131,8 @@ enum Sound {
         // Exactly two notes, a fifth apart, the second arriving cleanly after the first
         // has settled rather than overlapping it — that overlap was reading as a third pitch.
         play([
-            Voice(fundamental: 784.00, duration: 1.7, level: 0.65, attack: 0.4, air: 0.9),
-            Voice(fundamental: 1174.66, duration: 1.9, offset: 0.5, level: 0.55, attack: 0.4, air: 0.85)
+            Voice(fundamental: 392.00, duration: 1.7, level: 0.65, attack: 0.4, air: 0.72),
+            Voice(fundamental: 587.33, duration: 1.9, offset: 0.5, level: 0.55, attack: 0.4, air: 0.68)
         ])
     }
 
@@ -142,8 +142,8 @@ enum Sound {
         if let file = assignment(for: .cleanComplete) { preview(file); return }
         // Same shape as scanComplete, a step lower.
         play([
-            Voice(fundamental: 698.46, duration: 1.8, level: 0.65, attack: 0.44, air: 0.85),
-            Voice(fundamental: 1046.50, duration: 2.0, offset: 0.5, level: 0.55, attack: 0.44, air: 0.8)
+            Voice(fundamental: 349.23, duration: 1.8, level: 0.65, attack: 0.44, air: 0.68),
+            Voice(fundamental: 523.25, duration: 2.0, offset: 0.5, level: 0.55, attack: 0.44, air: 0.64)
         ])
     }
 
@@ -151,7 +151,7 @@ enum Sound {
     static func removed() {
         guard enabled else { return }
         if let file = assignment(for: .removed) { preview(file); return }
-        play([Voice(fundamental: 587.33, duration: 2.3, level: 0.5, attack: 0.56, air: 0.85)])
+        play([Voice(fundamental: 293.66, duration: 2.3, level: 0.5, attack: 0.56, air: 0.65)])
     }
 
     /// Low and dark, so a failure never sounds like a success.
@@ -159,8 +159,8 @@ enum Sound {
         guard enabled else { return }
         if let file = assignment(for: .failed) { preview(file); return }
         play([
-            Voice(fundamental: 293.66, duration: 2.2, level: 0.6, attack: 0.4, air: 0.6),
-            Voice(fundamental: 246.94, duration: 2.4, offset: 0.2, level: 0.45, attack: 0.42, air: 0.55)
+            Voice(fundamental: 196.00, duration: 2.2, level: 0.6, attack: 0.4, air: 0.48),
+            Voice(fundamental: 164.81, duration: 2.4, offset: 0.2, level: 0.45, attack: 0.42, air: 0.45)
         ])
     }
 
@@ -169,13 +169,13 @@ enum Sound {
     static func clickDown() {
         guard enabled else { return }
         if let file = assignment(for: .click) { preview(file); return }
-        play([Voice(fundamental: 440.00, duration: 0.28, level: 0.16, attack: 0.28, air: 0.85)])
+        play([Voice(fundamental: 349.23, duration: 0.28, level: 0.16, attack: 0.28, air: 0.68)])
     }
 
     static func clickUp() {
         guard enabled else { return }
         if let file = assignment(for: .click) { preview(file); return }
-        play([Voice(fundamental: 587.33, duration: 0.26, level: 0.13, attack: 0.26, air: 0.85)])
+        play([Voice(fundamental: 440.00, duration: 0.26, level: 0.13, attack: 0.26, air: 0.68)])
     }
 
     // MARK: - Synthesis
