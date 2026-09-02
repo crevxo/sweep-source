@@ -179,22 +179,83 @@ final class UpdateChecker {
     }
 
     /// The running binary cannot overwrite itself, so the swap is handed to a small script
-    /// that waits for this process to exit first.
+    /// that waits for this process to exit first. The old bundle is kept as a backup until the
+    /// replacement is in place and has launched successfully.
     private static func handOverToSwapScript(newApp: URL) throws {
         let target = Bundle.main.bundleURL
         let script = newApp.deletingLastPathComponent().appending(path: "swap.sh")
+        let executable = Bundle.main.executableURL?.lastPathComponent ?? "Sweep"
+        let processID = ProcessInfo.processInfo.processIdentifier
+        let targetPath = shellQuote(target.path)
+        let newAppPath = shellQuote(newApp.path)
+        let scratchPath = shellQuote(newApp.deletingLastPathComponent().path)
+        let executableName = shellQuote(executable)
 
         let body = """
         #!/bin/sh
-        # Waits for Sweep to quit, swaps the bundle, then reopens it.
-        while kill -0 \(ProcessInfo.processInfo.processIdentifier) 2>/dev/null; do sleep 0.3; done
+        # Wait for Sweep to quit, then perform a recoverable swap.
+        while kill -0 \(processID) 2>/dev/null; do sleep 0.3; done
         sleep 0.5
-        rm -rf '\(target.path)'
-        mv '\(newApp.path)' '\(target.path)' || exit 1
+
+        target=\(targetPath)
+        new_app=\(newAppPath)
+        scratch=\(scratchPath)
+        backup="${target}.previous.$$"
+        executable_name=\(executableName)
+        executable="$target/Contents/MacOS/$executable_name"
+        had_old=0
+
+        restore_old() {
+            rm -rf "$target" 2>/dev/null || true
+            if [ "$had_old" -eq 1 ] && [ -e "$backup" ]; then
+                mv "$backup" "$target" 2>/dev/null || true
+            fi
+        }
+
+        # Keep the old version until the replacement has passed every check below.
+        if [ -e "$target" ]; then
+            mv "$target" "$backup" || exit 1
+            had_old=1
+        fi
+
+        if ! mv "$new_app" "$target"; then
+            restore_old
+            exit 1
+        fi
+
+        # Moving a directory is not enough: confirm the bundle and executable are present.
+        if [ ! -f "$target/Contents/Info.plist" ] || [ ! -x "$executable" ]; then
+            restore_old
+            exit 1
+        fi
+
         # Unsigned builds arrive quarantined; clearing it avoids a spurious warning.
-        xattr -cr '\(target.path)' 2>/dev/null
-        open '\(target.path)'
-        rm -rf '\(newApp.deletingLastPathComponent().path)'
+        xattr -cr "$target" 2>/dev/null || true
+        if ! open "$target"; then
+            restore_old
+            exit 1
+        fi
+
+        # Do not discard the backup until the replacement process is actually running.
+        started=0
+        attempt=0
+        while [ "$attempt" -lt 40 ]; do
+            if pgrep -f "$executable" >/dev/null 2>&1; then
+                started=1
+                break
+            fi
+            sleep 0.25
+            attempt=$((attempt + 1))
+        done
+
+        if [ "$started" -ne 1 ]; then
+            restore_old
+            open "$target" 2>/dev/null || true
+            exit 1
+        fi
+
+        if [ "$had_old" -eq 1 ]; then rm -rf "$backup"; fi
+        rm -rf "$scratch"
         """
 
         try body.write(to: script, atomically: true, encoding: .utf8)
@@ -204,6 +265,12 @@ final class UpdateChecker {
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
         process.arguments = [script.path]
         try process.run()   // deliberately not waited on; it outlives this process
+    }
+
+    /// Quotes a path before putting it in the temporary shell script. This also handles a
+    /// user's home or app path containing an apostrophe.
+    private static func shellQuote(_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 }
 
