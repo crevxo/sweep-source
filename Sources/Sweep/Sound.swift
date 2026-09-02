@@ -79,7 +79,7 @@ enum Sound {
     static func preview(_ file: String) {
         guard let url = Bundle.main.url(forResource: file, withExtension: "ogg"),
               let player = try? AVAudioPlayer(contentsOf: url) else { return }
-        player.volume = 0.13
+        player.volume = 0.09
         filePlayers.removeAll { !$0.isPlaying }
         filePlayers.append(player)
         player.play()
@@ -121,7 +121,7 @@ enum Sound {
     static func scanStart() {
         guard enabled else { return }
         if let file = assignment(for: .scanStart) { preview(file); return }
-        play([Voice(fundamental: 220.00, duration: 2.4, level: 0.75, attack: 0.46, air: 0.85)])
+        play([Voice(fundamental: 174.61, duration: 2.6, level: 0.65, attack: 0.55, air: 0.55)])
     }
 
     /// Two notes a fifth apart, the second drifting in well after the first.
@@ -129,8 +129,8 @@ enum Sound {
         guard enabled else { return }
         if let file = assignment(for: .scanComplete) { preview(file); return }
         play([
-            Voice(fundamental: 220.00, duration: 2.8, level: 0.75, attack: 0.44, air: 0.85),
-            Voice(fundamental: 329.63, duration: 3.0, offset: 0.4, level: 0.6, attack: 0.42, air: 0.8)
+            Voice(fundamental: 174.61, duration: 3.0, level: 0.65, attack: 0.52, air: 0.55),
+            Voice(fundamental: 261.63, duration: 3.2, offset: 0.45, level: 0.5, attack: 0.5, air: 0.5)
         ])
     }
 
@@ -139,8 +139,8 @@ enum Sound {
         guard enabled else { return }
         if let file = assignment(for: .cleanComplete) { preview(file); return }
         play([
-            Voice(fundamental: 174.61, duration: 2.6, level: 0.8, attack: 0.5, air: 0.8),
-            Voice(fundamental: 261.63, duration: 2.8, offset: 0.34, level: 0.6, attack: 0.46, air: 0.75)
+            Voice(fundamental: 130.81, duration: 2.8, level: 0.7, attack: 0.58, air: 0.5),
+            Voice(fundamental: 196.00, duration: 3.0, offset: 0.4, level: 0.5, attack: 0.54, air: 0.45)
         ])
     }
 
@@ -148,7 +148,7 @@ enum Sound {
     static func removed() {
         guard enabled else { return }
         if let file = assignment(for: .removed) { preview(file); return }
-        play([Voice(fundamental: 196.00, duration: 2.1, level: 0.6, attack: 0.48, air: 0.8)])
+        play([Voice(fundamental: 146.83, duration: 2.3, level: 0.5, attack: 0.56, air: 0.5)])
     }
 
     /// Low and dark, so a failure never sounds like a success.
@@ -156,8 +156,8 @@ enum Sound {
         guard enabled else { return }
         if let file = assignment(for: .failed) { preview(file); return }
         play([
-            Voice(fundamental: 146.83, duration: 2.0, level: 0.7, attack: 0.34, air: 0.6),
-            Voice(fundamental: 116.54, duration: 2.2, offset: 0.2, level: 0.55, attack: 0.36, air: 0.55)
+            Voice(fundamental: 110.00, duration: 2.2, level: 0.6, attack: 0.4, air: 0.4),
+            Voice(fundamental: 87.31, duration: 2.4, offset: 0.2, level: 0.45, attack: 0.42, air: 0.4)
         ])
     }
 
@@ -166,13 +166,13 @@ enum Sound {
     static func clickDown() {
         guard enabled else { return }
         if let file = assignment(for: .click) { preview(file); return }
-        play([Voice(fundamental: 392.00, duration: 0.24, level: 0.22, attack: 0.18, air: 0.9)])
+        play([Voice(fundamental: 293.66, duration: 0.28, level: 0.16, attack: 0.28, air: 0.55)])
     }
 
     static func clickUp() {
         guard enabled else { return }
         if let file = assignment(for: .click) { preview(file); return }
-        play([Voice(fundamental: 523.25, duration: 0.22, level: 0.18, attack: 0.16, air: 0.9)])
+        play([Voice(fundamental: 392.00, duration: 0.26, level: 0.13, attack: 0.26, air: 0.55)])
     }
 
     // MARK: - Synthesis
@@ -248,7 +248,7 @@ enum Sound {
         if !started {
             engine.attach(player)
             engine.connect(player, to: engine.mainMixerNode, format: format)
-            engine.mainMixerNode.outputVolume = 0.10
+            engine.mainMixerNode.outputVolume = 0.07
             guard (try? engine.start()) != nil else { return }
             player.play()
             started = true
