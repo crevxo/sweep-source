@@ -124,6 +124,7 @@ final class AppModel {
             } catch PrivilegedHelper.Failure.cancelled {
                 systemJunkStatus = .cancelled
             } catch {
+                Sound.failed()
                 systemJunkStatus = .failed(String(describing: error))
             }
         }
@@ -143,7 +144,7 @@ final class AppModel {
                 systemJunkSelected = []
                 systemJunkStatus = .done
                 refreshDiskNumbers()
-                Sound.removed()
+                Sound.cleanComplete()
                 invalidateOtherSections()
                 activity.add(bytes: expected, items: 0, kind: "System Junk")
                 completion = CleanupSummary(
@@ -552,7 +553,7 @@ final class AppModel {
 
         refreshDiskNumbers()
         activity.add(bytes: freed, items: removed, kind: activityKind)
-        if removed > 0 { Sound.removed() }
+        if removed > 0 { Sound.cleanComplete() }
         invalidateOtherSections()
 
         completion = CleanupSummary(
@@ -587,7 +588,7 @@ final class AppModel {
             }.value
             maintenance[index].running = false
             maintenance[index].finished = ok
-            if ok { Sound.removed() }
+            if ok { Sound.removed() } else { Sound.failed() }
         }
     }
 

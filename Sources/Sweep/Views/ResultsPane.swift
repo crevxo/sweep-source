@@ -658,6 +658,7 @@ private struct ActionBar: View {
             Spacer()
 
             Button {
+                Sound.clickDown()
                 confirming = true
             } label: {
                 Text(buttonLabel)

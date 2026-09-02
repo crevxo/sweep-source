@@ -223,6 +223,7 @@ struct ScanButton: View {
         let accent = model.section.accent
 
         Button {
+            Sound.clickDown()
             model.scan()
         } label: {
             ZStack {
