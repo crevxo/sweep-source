@@ -121,7 +121,10 @@ enum Sound {
     static func scanStart() {
         guard enabled else { return }
         if let file = assignment(for: .scanStart) { preview(file); return }
-        play([Voice(fundamental: 349.23, duration: 2.6, level: 0.65, attack: 0.55, air: 0.68)])
+        // Shortened so this cannot still be ringing by the time a fast scan finishes and
+        // scanComplete fires -- that overlap was reading as a second note stacked on this one.
+        // Pitch, level and air are untouched.
+        play([Voice(fundamental: 349.23, duration: 0.85, level: 0.65, attack: 0.32, air: 0.68)])
     }
 
     /// Two notes a fifth apart, the second drifting in well after the first.
