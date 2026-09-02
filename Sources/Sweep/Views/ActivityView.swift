@@ -521,8 +521,21 @@ private struct RemovalCard: View {
     var body: some View {
         @Bindable var model = model
 
-        Card(title: "How Sweep Removes Things", icon: "trash.fill") {
+        Card(title: "Preferences", icon: "slider.horizontal.3") {
             VStack(alignment: .leading, spacing: 12) {
+                Toggle(isOn: Binding(
+                    get: { Sound.enabled },
+                    set: { Sound.enabled = $0 }
+                )) {
+                    Text("Play a sound when a scan starts and finishes")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.white.opacity(0.9))
+                }
+                .toggleStyle(.switch)
+                .tint(model.section.accent)
+
+                Divider().overlay(.white.opacity(0.10))
+
                 Toggle(isOn: $model.deletePermanently) {
                     Text("Delete permanently instead of moving to the Trash")
                         .font(.system(size: 13))

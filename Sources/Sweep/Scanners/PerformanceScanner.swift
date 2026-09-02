@@ -26,8 +26,10 @@ enum PerformanceScanner {
             name: "Rebuild Launch Services",
             icon: "arrow.triangle.2.circlepath",
             detail: "Repairs duplicate or wrong 'Open With' entries in Finder.",
+            // -kill was removed by Apple and now makes lsregister exit non-zero without
+            // doing anything, which is why this always reported failure.
             command: ["/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister",
-                      "-kill", "-r", "-domain", "local", "-domain", "user"]
+                      "-r", "-domain", "local", "-domain", "user"]
         ),
         MaintenanceTask(
             name: "Clear Quick Look Cache",
@@ -39,8 +41,8 @@ enum PerformanceScanner {
             name: "Rebuild Font Cache",
             icon: "textformat",
             detail: "Fixes garbled or missing fonts in apps.",
-            command: ["/System/Library/Frameworks/ApplicationServices.framework/Frameworks/ATS.framework/Support/atsutil",
-                      "databases", "-removeUser"]
+            // The ATS.framework copy no longer ships; the tool lives in /usr/bin now.
+            command: ["/usr/bin/atsutil", "databases", "-removeUser"]
         )
     ]
 

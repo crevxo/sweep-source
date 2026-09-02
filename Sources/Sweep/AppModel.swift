@@ -288,6 +288,7 @@ final class AppModel {
         let generation = UUID()
         scanGeneration[target] = generation
         completion = nil
+        Sound.scanStart()
         states[target] = .scanning(ScanTick(label: "Getting started", fraction: 0))
 
         Task {
@@ -356,6 +357,7 @@ final class AppModel {
             guard scanGeneration[target] == generation,
                   case .scanning = state(target) else { return }
             refreshDiskNumbers()
+            Sound.scanComplete()
             states[target] = .done
         }
     }
