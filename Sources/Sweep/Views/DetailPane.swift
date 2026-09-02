@@ -14,30 +14,48 @@ struct DetailPane: View {
             ZStack {
                 if model.section == .activity {
                     ActivityView()
-                        .transition(.opacity)
+                        .transition(.paneChange)
                 } else if let summary = model.completion {
                     CompletionView(summary: summary)
-                        .transition(.opacity.combined(with: .scale(scale: 0.97)))
+                        .transition(.paneChange)
                 } else {
                     switch model.currentState {
                     case .idle:
                         HeroView()
-                            .transition(.opacity.combined(with: .scale(scale: 0.98)))
+                            .transition(.paneChange)
                     case .scanning(let tick):
                         ScanningView(tick: tick)
-                            .transition(.opacity)
+                            .transition(.paneChange)
                     case .done:
                         ResultsPane()
-                            .transition(.opacity.combined(with: .move(edge: .bottom)))
+                            .transition(.paneChange)
                     }
                 }
             }
         }
-        .animation(.easeInOut(duration: 0.35), value: model.currentState)
-        .animation(.easeInOut(duration: 0.35), value: model.completion)
+        // A spring rather than easeInOut: the pane settles instead of stopping dead, which
+        // is most of what makes the change feel smooth rather than switched.
+        .animation(.spring(response: 0.45, dampingFraction: 0.85), value: model.currentState)
+        .animation(.spring(response: 0.45, dampingFraction: 0.85), value: model.completion)
         .animation(.easeInOut(duration: 0.3), value: model.hasFullDiskAccess)
-        .animation(.easeInOut(duration: 0.3), value: model.section)
+        .animation(.spring(response: 0.4, dampingFraction: 0.88), value: model.section)
         .task { model.refreshDiskNumbers() }
+    }
+}
+
+extension AnyTransition {
+    /// Used for every pane swap. The arriving view rises slightly and scales up into place
+    /// while the departing one sinks and shrinks away, so the two are never both sitting at
+    /// half opacity in the same spot the way a plain cross-fade leaves them.
+    static var paneChange: AnyTransition {
+        .asymmetric(
+            insertion: .opacity
+                .combined(with: .scale(scale: 0.97))
+                .combined(with: .offset(y: 14)),
+            removal: .opacity
+                .combined(with: .scale(scale: 1.02))
+                .combined(with: .offset(y: -10))
+        )
     }
 }
 
@@ -266,7 +284,7 @@ struct ScanningView: View {
             // seconds reads as stalled; something always moving reads as working.
             TimelineView(.animation) { context in
                 let phase = context.date.timeIntervalSinceReferenceDate
-                let breathe = (sin(phase * 1.6) + 1) / 2
+                let breathe = (sin(phase * 0.85) + 1) / 2
 
                 ZStack {
                     Circle()

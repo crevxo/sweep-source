@@ -4,7 +4,14 @@ import Observation
 @Observable
 @MainActor
 final class AppModel {
-    var section: Section = .smartCare
+    var section: Section = .smartCare {
+        didSet {
+            // The finish screen belongs to the section that did the cleaning. Without this it
+            // follows the user into every other tool, hiding whatever is actually there.
+            guard oldValue != section else { return }
+            completion = nil
+        }
+    }
 
     let activity = ActivityStore()
     let memory = MemoryMonitor()
@@ -136,6 +143,7 @@ final class AppModel {
                 systemJunkSelected = []
                 systemJunkStatus = .done
                 refreshDiskNumbers()
+                invalidateOtherSections()
                 activity.add(bytes: expected, items: 0, kind: "System Junk")
                 completion = CleanupSummary(
                     freed: expected,
@@ -541,6 +549,7 @@ final class AppModel {
 
         refreshDiskNumbers()
         activity.add(bytes: freed, items: removed, kind: activityKind)
+        invalidateOtherSections()
 
         completion = CleanupSummary(
             freed: freed,
@@ -659,10 +668,39 @@ final class AppModel {
         }
     }
 
+    /// Throws away every other section's cached results after something is removed.
+    ///
+    /// Sections overlap: a file counted under Duplicates may also appear in My Clutter, and an
+    /// app's caches show up in Cleanup as well. Once anything is deleted the other lists are
+    /// describing a disk that no longer exists, and nobody should have to know to press Rescan
+    /// to find that out. The section that just cleaned keeps its own results, since it has
+    /// already removed what it took.
+    private func invalidateOtherSections(except kept: Section? = nil) {
+        let survivor = kept ?? section
+        for target in Section.scanSections where target != survivor {
+            // Bump the generation so a scan still running cannot land stale results later.
+            scanGeneration[target] = UUID()
+            states[target] = .idle
+        }
+
+        if survivor != .applications { apps = [] }
+        if survivor != .duplicates { duplicateGroups = [] }
+        if survivor != .largeFiles { clutterGroups = [] }
+        if survivor != .cleanup { junkGroups = [] }
+        if survivor != .performance { performanceGroups = [] }
+        if survivor != .smartCare { smartGroups = [] }
+        if survivor != .spaceLens {
+            spaceNodes = []
+            spacePath = [FileUtils.home]
+        }
+        selectedApps.removeAll()
+    }
+
     /// Used by the finish screen so the reclaimed space becomes real.
     func emptyTrash() {
         let freed = FileUtils.emptyTrash()
         refreshDiskNumbers()
+        invalidateOtherSections()
         if var summary = completion {
             summary.pendingInTrash = 0
             summary.freeAfter = freeSpace
