@@ -131,8 +131,8 @@ enum Sound {
         // Exactly two notes, a fifth apart, the second arriving cleanly after the first
         // has settled rather than overlapping it — that overlap was reading as a third pitch.
         play([
-            Voice(fundamental: 196.00, duration: 1.7, level: 0.65, attack: 0.4, air: 0.9),
-            Voice(fundamental: 293.66, duration: 1.9, offset: 0.5, level: 0.55, attack: 0.4, air: 0.85)
+            Voice(fundamental: 784.00, duration: 1.7, level: 0.65, attack: 0.4, air: 0.9),
+            Voice(fundamental: 1174.66, duration: 1.9, offset: 0.5, level: 0.55, attack: 0.4, air: 0.85)
         ])
     }
 
@@ -142,8 +142,8 @@ enum Sound {
         if let file = assignment(for: .cleanComplete) { preview(file); return }
         // Same shape as scanComplete, a step lower.
         play([
-            Voice(fundamental: 174.61, duration: 1.8, level: 0.65, attack: 0.44, air: 0.85),
-            Voice(fundamental: 261.63, duration: 2.0, offset: 0.5, level: 0.55, attack: 0.44, air: 0.8)
+            Voice(fundamental: 698.46, duration: 1.8, level: 0.65, attack: 0.44, air: 0.85),
+            Voice(fundamental: 1046.50, duration: 2.0, offset: 0.5, level: 0.55, attack: 0.44, air: 0.8)
         ])
     }
 
