@@ -101,7 +101,7 @@ struct MenuBarView: View {
                     title: "Memory",
                     value: "Pressure: \(Int(model.stats.memoryPressure * 100))%",
                     valueColor: model.stats.memoryPressure > 0.85 ? Color(hex: 0xFF6B6B) : .white.opacity(0.75),
-                    action: ("Free Up", { model.quitBiggestMemoryUser() })
+                    action: ("Free Up", { model.reviewBiggestMemoryUser() })
                 )
             }
 

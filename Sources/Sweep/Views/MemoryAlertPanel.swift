@@ -13,11 +13,15 @@ final class MemoryAlertPanel {
     /// Set by the app at launch so the Quit button can act.
     weak var monitor: MemoryMonitor?
 
-    func show(hog: MemoryHog) {
+    /// `manual` is for the Free Up button, where the user asked for this rather than being
+    /// interrupted by it: the card asks before quitting anything, drops the snooze options
+    /// that only make sense for an unprompted warning, and waits instead of timing out.
+    func show(hog: MemoryHog, manual: Bool = false) {
         close()
 
         let view = MemoryAlertView(
             hog: hog,
+            isManual: manual,
             onQuit: { [weak self] in
                 self?.monitor?.quit(hog)
                 self?.close()
@@ -66,7 +70,9 @@ final class MemoryAlertPanel {
         panel.orderFrontRegardless()
         self.panel = panel
 
-        // Goes away on its own if ignored, like a notification would.
+        // An unprompted warning goes away on its own, like a notification would. A card the
+        // user opened waits for an answer.
+        guard !manual else { return }
         let work = DispatchWorkItem { [weak self] in self?.close() }
         dismissWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 20, execute: work)
@@ -82,6 +88,7 @@ final class MemoryAlertPanel {
 
 private struct MemoryAlertView: View {
     let hog: MemoryHog
+    var isManual: Bool = false
     var onQuit: () -> Void
     var onSnooze: (MemoryMonitor.SnoozeLength) -> Void
     var onDismiss: () -> Void
@@ -100,12 +107,14 @@ private struct MemoryAlertView: View {
             }
 
             VStack(alignment: .leading, spacing: 4) {
-                Text("\(hog.name) is using a lot of memory")
+                Text(isManual ? "Quit \(hog.name)?" : "\(hog.name) is using a lot of memory")
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(.white)
                     .lineLimit(2)
 
-                Text("\(formatBytes(hog.bytes)) right now. Quitting it will free that up.")
+                Text(isManual
+                     ? "It is holding \(formatBytes(hog.bytes)), more than anything else open. It will ask you to save any unsaved work first."
+                     : "\(formatBytes(hog.bytes)) right now. Quitting it will free that up.")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.white.opacity(0.68))
                     .fixedSize(horizontal: false, vertical: true)
@@ -125,7 +134,7 @@ private struct MemoryAlertView: View {
                     .layoutPriority(1)
 
                     Button(action: onDismiss) {
-                        Text("Not now")
+                        Text(isManual ? "Cancel" : "Not now")
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(.white.opacity(0.7))
                             .padding(.horizontal, 12)
@@ -135,6 +144,8 @@ private struct MemoryAlertView: View {
                     .buttonStyle(.plain)
 
                     // Muting for a while is the common case, so the durations are one tap away.
+                    // Nothing to mute when the user opened this card themselves.
+                    if !isManual {
                     Menu {
                         ForEach(MemoryMonitor.SnoozeLength.allCases.filter { !$0.isLasting }, id: \.self) { length in
                             Button(length.label) { onSnooze(length) }
@@ -159,6 +170,7 @@ private struct MemoryAlertView: View {
                     .buttonStyle(.plain)
                     .menuIndicator(.hidden)
                     .fixedSize()
+                    }
                 }
                 .padding(.top, 4)
             }

@@ -63,7 +63,6 @@ struct SweepApp: App {
                 .environment(model)
                 .frame(minWidth: 1000, minHeight: 660)
                 .preferredColorScheme(.dark)
-                .task { MemoryAlertPanel.shared.monitor = model.memory }
         }
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentMinSize)

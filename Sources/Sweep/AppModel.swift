@@ -34,6 +34,9 @@ final class AppModel {
 
     init() {
         Sound.discardRetiredPreferences()
+        // Wired here rather than from the main window: Sweep runs from the menu bar with no
+        // window open, and the alert's Quit button was dead until that window had appeared.
+        MemoryAlertPanel.shared.monitor = memory
         loadMachineName()
         // Health depends on live CPU and memory, so sampling runs for the whole session
         // rather than only while a particular view happens to be on screen.
@@ -71,10 +74,12 @@ final class AppModel {
 
     /// The menu bar's "Free Up" for memory: quit whatever is holding the most, rather than
     /// pretending to purge RAM the way most cleaners do.
-    func quitBiggestMemoryUser() {
+    /// Free Up used to quit the biggest app outright, without ever saying which one it was
+    /// about to close. It now names the app and waits for an answer.
+    func reviewBiggestMemoryUser() {
         memory.refresh()
         guard let worst = memory.hogs.first else { return }
-        memory.quit(worst)
+        MemoryAlertPanel.shared.show(hog: worst, manual: true)
     }
 
     // Results, one set per kind of scan.
