@@ -1,12 +1,7 @@
 import Foundation
 import AVFoundation
 
-/// Sweep's interface sounds: slow swells rather than struck notes.
-///
-/// Measuring CleanMyMac's own sounds settled the shape. Theirs take 250-530 ms to reach full
-/// volume, run for around two seconds, and sit on consonant partials with a spectral centre
-/// near 420 Hz. Nothing is struck; the sound fades in, blooms, and falls away. Sweep uses the
-/// same envelope with a little more air on top, so it reads brighter without turning shrill.
+/// Sweep's interface sounds use slow, rounded swells instead of struck notes.
 @MainActor
 enum Sound {
 
@@ -97,6 +92,15 @@ enum Sound {
         var attack: Double = 0.34
         /// Lifts the upper partials. Higher is airier.
         var air: Double = 1
+        /// Overrides the standard near-sine spectrum when a sound needs a measured set of
+        /// partials. Ratios are relative to `fundamental`.
+        var spectrum: [Partial]? = nil
+    }
+
+    struct Partial {
+        var ratio: Double
+        var level: Double
+        var decay: Double
     }
 
     nonisolated static let sampleRate: Double = 44_100
@@ -105,9 +109,23 @@ enum Sound {
     /// instrument is, which is why the previous set sounded like a harmonica — it had a fifth
     /// and a twelfth at nearly half the strength of the fundamental. The reference sounds
     /// carry three partials at most, with everything above the octave barely present.
-    nonisolated private static let partials: [(ratio: Double, level: Double, decay: Double)] = [
-        (1.00, 1.00, 0.75),
-        (2.00, 0.06, 1.8)
+    nonisolated private static let standardSpectrum: [Partial] = [
+        Partial(ratio: 1.00, level: 1.00, decay: 0.75),
+        Partial(ratio: 2.00, level: 0.06, decay: 1.8)
+    ]
+
+    /// 220, 330 and 440 Hz, weighted toward the top partial for a centroid near 412 Hz.
+    /// The 330 Hz component keeps the result warm instead of reading as a bare octave.
+    nonisolated private static let scanSpectrum: [Partial] = [
+        Partial(ratio: 1.00, level: 0.10, decay: 0.78),
+        Partial(ratio: 1.50, level: 0.05, decay: 0.78),
+        Partial(ratio: 2.00, level: 0.85, decay: 0.78)
+    ]
+
+    /// 330 and 660 Hz at a balance that lands near the measured 452 Hz centroid.
+    nonisolated private static let cleanSpectrum: [Partial] = [
+        Partial(ratio: 1.00, level: 0.63, decay: 0.82),
+        Partial(ratio: 2.00, level: 0.37, decay: 0.82)
     ]
 
     /// Two copies a hair apart in pitch beat slowly against each other. That slow shimmer is
@@ -116,15 +134,18 @@ enum Sound {
 
     // MARK: - The sounds
 
-    /// A breath as a scan begins. Everything sits an octave lower than before and the
-    /// upper partial is pulled back, since that is where sharpness lives.
+    /// A 2.26-second ambient bloom. It reaches its crest after 254 ms, then falls away slowly.
     static func scanStart() {
         guard enabled else { return }
         if let file = assignment(for: .scanStart) { preview(file); return }
-        // Shortened so this cannot still be ringing by the time a fast scan finishes and
-        // scanComplete fires -- that overlap was reading as a second note stacked on this one.
-        // Pitch, level and air are untouched.
-        play([Voice(fundamental: 349.23, duration: 1.25, level: 0.65, attack: 0.3, air: 0.68)])
+        play([Voice(
+            fundamental: 220,
+            duration: 2.26,
+            level: 0.48,
+            attack: 0.254 / 2.26,
+            air: 1,
+            spectrum: scanSpectrum
+        )])
     }
 
     /// Two notes a fifth apart, the second drifting in well after the first.
@@ -139,15 +160,18 @@ enum Sound {
         ])
     }
 
-    /// Rounder still, for a clean finishing.
+    /// A warmer 1.75-second bloom that reaches its crest after 531 ms.
     static func cleanComplete() {
         guard enabled else { return }
         if let file = assignment(for: .cleanComplete) { preview(file); return }
-        // Same shape as scanComplete, a step lower.
-        play([
-            Voice(fundamental: 349.23, duration: 1.8, level: 0.65, attack: 0.44, air: 0.68),
-            Voice(fundamental: 523.25, duration: 2.0, offset: 0.5, level: 0.55, attack: 0.44, air: 0.64)
-        ])
+        play([Voice(
+            fundamental: 330,
+            duration: 1.75,
+            level: 0.52,
+            attack: 0.531 / 1.75,
+            air: 1,
+            spectrum: cleanSpectrum
+        )])
     }
 
     /// The quietest of the set, for anything removed.
@@ -203,7 +227,7 @@ enum Sound {
 
                 var sample = 0.0
                 var total = 0.0
-                for partial in partials {
+                for partial in voice.spectrum ?? standardSpectrum {
                     let fade = exp(-partial.decay * time * 0.55)
                     let lift = partial.ratio > 1 ? pow(voice.air, log2(partial.ratio)) : 1
                     let level = partial.level * lift
@@ -220,9 +244,9 @@ enum Sound {
             }
         }
 
-        // Keep the peak predictable regardless of how many voices overlap.
+        // Limit overlapping voices without turning every quiet cue back up to the same peak.
         let peak = output.map(abs).max() ?? 1
-        if peak > 0 {
+        if peak > 0.85 {
             for index in output.indices { output[index] *= Float(0.85 / Double(peak)) }
         }
         return output
