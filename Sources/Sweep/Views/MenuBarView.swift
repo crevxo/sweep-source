@@ -35,7 +35,37 @@ struct MenuBarView: View {
         return Color(hex: 0x39D96B)
     }
 
+    /// How tall the popover is allowed to get. `visibleFrame` already excludes the menu bar,
+    /// and the small margin keeps the panel off the very bottom of the screen.
+    private var maxPanelHeight: CGFloat {
+        max(320, (NSScreen.main?.visibleFrame.height ?? 800) - 24)
+    }
+
+    /// Seeded near the panel's usual height so it does not visibly resize on first open.
+    @State private var contentHeight: CGFloat = 560
+
     var body: some View {
+        // The panel grew past the height of the screen and its top slid up under the menu
+        // bar, taking the health score with it. It now sizes to its content until it runs
+        // out of room, then scrolls.
+        ScrollView(.vertical) {
+            content
+                .padding(14)
+                // Measured rather than inferred: a ScrollView will happily take every point
+                // it is offered, so the panel needs to be told its content's real height.
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(width: 350, height: min(contentHeight, maxPanelHeight))
+        .background(
+            LinearGradient(colors: Section.activity.gradient,
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+        )
+        .preferredColorScheme(.dark)
+        .task { model.refreshDiskNumbers() }
+    }
+
+    private var content: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -180,14 +210,6 @@ struct MenuBarView: View {
                 .help("Quit Sweep")
             }
         }
-        .padding(14)
-        .frame(width: 350)
-        .background(
-            LinearGradient(colors: Section.activity.gradient,
-                           startPoint: .topLeading, endPoint: .bottomTrailing)
-        )
-        .preferredColorScheme(.dark)
-        .task { model.refreshDiskNumbers() }
     }
 
     private func openMain(_ section: Section) {
