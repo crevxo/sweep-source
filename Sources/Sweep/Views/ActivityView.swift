@@ -555,7 +555,6 @@ private struct RecommendationsCard: View {
 /// what it costs rather than sitting as a bare switch.
 private struct RemovalCard: View {
     @Environment(AppModel.self) private var model
-    @State private var showingSoundPicker = false
 
     var body: some View {
         @Bindable var model = model
@@ -572,21 +571,6 @@ private struct RemovalCard: View {
                 }
                 .toggleStyle(.switch)
                 .tint(model.section.accent)
-
-                Button {
-                    showingSoundPicker = true
-                } label: {
-                    Text("Choose Sounds…")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 7)
-                        .background(Capsule().fill(.white.opacity(0.16)))
-                }
-                .buttonStyle(.plain)
-                .sheet(isPresented: $showingSoundPicker) {
-                    SoundPickerView()
-                }
 
                 Divider().overlay(.white.opacity(0.10))
 

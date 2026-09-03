@@ -15,8 +15,6 @@ cp .build/release/Sweep "$APP/Contents/MacOS/Sweep"
 echo "==> privileged worker"
 cp Resources/sweep-privileged.sh "$APP/Contents/Resources/sweep-privileged.sh"
 cp Resources/cask-leftovers.json "$APP/Contents/Resources/cask-leftovers.json"
-cp Resources/Sounds/*.ogg "$APP/Contents/Resources/"
-cp Resources/Sounds/License.txt "$APP/Contents/Resources/Sounds-License.txt"
 chmod +x "$APP/Contents/Resources/sweep-privileged.sh"
 
 echo "==> icon"
@@ -36,7 +34,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundleIdentifier</key><string>com.santiago.sweep</string>
     <key>CFBundleIconFile</key><string>Sweep</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>1.7.2</string>
+    <key>CFBundleShortVersionString</key><string>1.7.3</string>
     <key>CFBundleVersion</key><string>1</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>

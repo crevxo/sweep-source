@@ -33,6 +33,7 @@ final class AppModel {
     }
 
     init() {
+        Sound.discardRetiredPreferences()
         loadMachineName()
         // Health depends on live CPU and memory, so sampling runs for the whole session
         // rather than only while a particular view happens to be on screen.
