@@ -80,21 +80,15 @@ enum Sound {
         player.play()
     }
 
-    /// One struck note.
+    /// One short tonal cue.
     struct Voice {
         var fundamental: Double
         var duration: Double
-        /// Delay before this note sounds, for building two-note figures.
-        var offset: Double = 0
         var level: Double = 1
-        /// Share of the sound spent rising to full volume. Swells sit near a third; the
-        /// clicks are near zero, which is what makes them read as taps rather than notes.
+        /// Share of the sound spent rising to full volume.
         var attack: Double = 0.34
         /// Lifts the upper partials. Higher is airier.
         var air: Double = 1
-        /// Overrides the standard near-sine spectrum when a sound needs a measured set of
-        /// partials. Ratios are relative to `fundamental`.
-        var spectrum: [Partial]? = nil
     }
 
     struct Partial {
@@ -105,90 +99,51 @@ enum Sound {
 
     nonisolated static let sampleRate: Double = 44_100
 
-    /// Almost a pure tone. A stack of loud harmonics sustaining together is what a reed
-    /// instrument is, which is why the previous set sounded like a harmonica — it had a fifth
-    /// and a twelfth at nearly half the strength of the fundamental. The reference sounds
-    /// carry three partials at most, with everything above the octave barely present.
+    /// A fundamental with a faint octave. This remains one perceived note while avoiding the
+    /// sterile sound of a mathematically pure sine wave.
     nonisolated private static let standardSpectrum: [Partial] = [
-        Partial(ratio: 1.00, level: 1.00, decay: 0.75),
-        Partial(ratio: 2.00, level: 0.06, decay: 1.8)
+        Partial(ratio: 1.00, level: 1.00, decay: 0.82),
+        Partial(ratio: 2.00, level: 0.045, decay: 1.9)
     ]
 
-    /// 220, 330 and 440 Hz, weighted toward the top partial for a centroid near 412 Hz.
-    /// The 330 Hz component keeps the result warm instead of reading as a bare octave.
-    nonisolated private static let scanSpectrum: [Partial] = [
-        Partial(ratio: 1.00, level: 0.10, decay: 0.78),
-        Partial(ratio: 1.50, level: 0.05, decay: 0.78),
-        Partial(ratio: 2.00, level: 0.85, decay: 0.78)
-    ]
-
-    /// 330 and 660 Hz at a balance that lands near the measured 452 Hz centroid.
-    nonisolated private static let cleanSpectrum: [Partial] = [
-        Partial(ratio: 1.00, level: 0.63, decay: 0.82),
-        Partial(ratio: 2.00, level: 0.37, decay: 0.82)
-    ]
-
-    /// Two copies a hair apart in pitch beat slowly against each other. That slow shimmer is
-    /// where warmth comes from in a soft pad, rather than from piling on harmonics.
-    nonisolated private static let detune = 1.0014
+    /// A tiny detune keeps the note soft without creating a second audible pitch.
+    nonisolated private static let detune = 1.0008
 
     // MARK: - The sounds
 
-    /// A 2.26-second ambient bloom. It reaches its crest after 254 ms, then falls away slowly.
+    /// Low and quiet so starting a scan does not demand attention.
     static func scanStart() {
         guard enabled else { return }
         if let file = assignment(for: .scanStart) { preview(file); return }
-        play([Voice(
-            fundamental: 220,
-            duration: 2.26,
-            level: 0.48,
-            attack: 0.254 / 2.26,
-            air: 1,
-            spectrum: scanSpectrum
-        )])
+        play([Voice(fundamental: 293.66, duration: 0.72, level: 0.34, attack: 0.22, air: 0.58)])
     }
 
-    /// Two notes a fifth apart, the second drifting in well after the first.
+    /// A single brighter note when the scan is ready to review.
     static func scanComplete() {
         guard enabled else { return }
         if let file = assignment(for: .scanComplete) { preview(file); return }
-        // Exactly two notes, a fifth apart, the second arriving cleanly after the first
-        // has settled rather than overlapping it — that overlap was reading as a third pitch.
-        play([
-            Voice(fundamental: 392.00, duration: 1.7, level: 0.65, attack: 0.4, air: 0.72),
-            Voice(fundamental: 587.33, duration: 1.9, offset: 0.5, level: 0.55, attack: 0.4, air: 0.68)
-        ])
+        play([Voice(fundamental: 392.00, duration: 0.88, level: 0.40, attack: 0.25, air: 0.64)])
     }
 
-    /// A warmer 1.75-second bloom that reaches its crest after 531 ms.
+    /// The clearest cue in the set, still one rounded note.
     static func cleanComplete() {
         guard enabled else { return }
         if let file = assignment(for: .cleanComplete) { preview(file); return }
-        play([Voice(
-            fundamental: 330,
-            duration: 1.75,
-            level: 0.52,
-            attack: 0.531 / 1.75,
-            air: 1,
-            spectrum: cleanSpectrum
-        )])
+        play([Voice(fundamental: 440.00, duration: 1.05, level: 0.46, attack: 0.28, air: 0.66)])
     }
 
     /// The quietest of the set, for anything removed.
     static func removed() {
         guard enabled else { return }
         if let file = assignment(for: .removed) { preview(file); return }
-        play([Voice(fundamental: 293.66, duration: 2.3, level: 0.5, attack: 0.56, air: 0.65)])
+        play([Voice(fundamental: 261.63, duration: 0.62, level: 0.28, attack: 0.20, air: 0.52)])
     }
 
     /// Low and dark, so a failure never sounds like a success.
     static func failed() {
         guard enabled else { return }
         if let file = assignment(for: .failed) { preview(file); return }
-        play([
-            Voice(fundamental: 196.00, duration: 2.2, level: 0.6, attack: 0.4, air: 0.48),
-            Voice(fundamental: 164.81, duration: 2.4, offset: 0.2, level: 0.45, attack: 0.42, air: 0.45)
-        ])
+        play([Voice(fundamental: 196.00, duration: 0.78, level: 0.36, attack: 0.14, air: 0.38)])
     }
 
     /// A soft tap rather than a click: still short, but with the edge taken off the attack
@@ -210,24 +165,23 @@ enum Sound {
     /// Renders the voices to raw samples. Pure and separate from playback so the exact
     /// waveform that ships can also be written to a file and listened to.
     nonisolated static func render(_ voices: [Voice]) -> [Float] {
-        let span = voices.map { $0.offset + $0.duration }.max() ?? 0
+        let span = voices.map(\.duration).max() ?? 0
         let count = Int(span * sampleRate)
         guard count > 0 else { return [] }
         var output = [Float](repeating: 0, count: count)
 
         for voice in voices {
-            let startFrame = Int(voice.offset * sampleRate)
             let frames = Int(voice.duration * sampleRate)
 
             for frame in 0..<frames {
-                let index = startFrame + frame
+                let index = frame
                 guard index < count else { break }
                 let time = Double(frame) / sampleRate
                 let progress = Double(frame) / Double(frames)
 
                 var sample = 0.0
                 var total = 0.0
-                for partial in voice.spectrum ?? standardSpectrum {
+                for partial in standardSpectrum {
                     let fade = exp(-partial.decay * time * 0.55)
                     let lift = partial.ratio > 1 ? pow(voice.air, log2(partial.ratio)) : 1
                     let level = partial.level * lift
