@@ -193,7 +193,7 @@ struct MenuBarView: View {
         // looks like the click did not register.
         dismiss()
 
-        model.section = section
+        model.select(section)
         NSApp.setActivationPolicy(.regular)
         openWindow(id: "main")
         NSApp.activate(ignoringOtherApps: true)

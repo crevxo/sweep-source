@@ -317,29 +317,13 @@ struct ScanningView: View {
                     .font(.system(size: 26, weight: .semibold))
                     .foregroundStyle(.white)
 
+                // A single sheen lives inside the filled segment below. There used to be a
+                // second one sweeping the whole track underneath it on its own clock, and the
+                // two would periodically cross paths and show up as two overlapping highlights
+                // at once. One sheen, one clock.
                 ZStack(alignment: .leading) {
                     Capsule()
                         .fill(.white.opacity(0.15))
-
-                    // A highlight crossing the whole track, under the fill. Early in a scan
-                    // the filled part is only a few pixels wide, so a sheen confined to it
-                    // would have nowhere to travel and the bar would look frozen.
-                    GeometryReader { geo in
-                        TimelineView(.animation) { context in
-                            let sweep = context.date.timeIntervalSinceReferenceDate * 0.55
-                            let progress = sweep.truncatingRemainder(dividingBy: 1)
-                            Capsule()
-                                .fill(
-                                    LinearGradient(
-                                        colors: [.clear, .white.opacity(0.22), .clear],
-                                        startPoint: .leading, endPoint: .trailing
-                                    )
-                                )
-                                .frame(width: 90)
-                                .offset(x: (geo.size.width + 90) * progress - 90)
-                        }
-                    }
-                    .clipShape(Capsule())
 
                     GeometryReader { geo in
                         TimelineView(.animation) { context in

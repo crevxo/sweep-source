@@ -10,8 +10,16 @@ struct ContentView: View {
             BackgroundGradient(section: model.section)
 
             HStack(spacing: 0) {
+                // The sidebar slides out from under the content while a tool is working or
+                // showing results, so nothing competes with it for attention. It keeps its
+                // real width the whole time and is clipped away, so its contents never
+                // squash on the way out.
                 Sidebar()
                     .frame(width: 248)
+                    .offset(x: model.isFocused ? -248 : 0)
+                    .frame(width: model.isFocused ? 0 : 248, alignment: .leading)
+                    .clipped()
+                    .opacity(model.isFocused ? 0 : 1)
 
                 DetailPane()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -24,6 +32,7 @@ struct ContentView: View {
                 .padding(.top, 14)
         }
         .animation(.easeInOut(duration: 0.45), value: model.section)
+        .animation(.spring(response: 0.5, dampingFraction: 0.9), value: model.isFocused)
         .animation(.easeInOut(duration: 0.3), value: model.updater.available)
         .sheet(isPresented: $model.showingPermissions) {
             PermissionsView { model.finishOnboarding() }

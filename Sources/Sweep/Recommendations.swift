@@ -36,7 +36,7 @@ enum Recommendations {
                 icon: "internaldrive.fill",
                 tint: Color(hex: 0xFF6B6B),
                 actionLabel: "Run Smart Care",
-                action: { $0.section = .smartCare; $0.scan() }
+                action: { $0.select(.smartCare); $0.scan() }
             ))
         }
 
@@ -83,7 +83,7 @@ enum Recommendations {
                 icon: "sparkles",
                 tint: Color(hex: 0xC65CFF),
                 actionLabel: "Run Smart Care",
-                action: { $0.section = .smartCare; $0.scan() }
+                action: { $0.select(.smartCare); $0.scan() }
             ))
         }
 

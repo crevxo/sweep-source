@@ -13,7 +13,7 @@ struct Sidebar: View {
                     section: section,
                     isActive: model.section == section
                 ) {
-                    model.section = section
+                    model.select(section)
                 }
             }
 
@@ -24,7 +24,7 @@ struct Sidebar: View {
                 section: .activity,
                 isActive: model.section == .activity
             ) {
-                model.section = .activity
+                model.select(.activity)
             }
             .padding(.bottom, 16)
 

@@ -124,7 +124,7 @@ enum Sound {
         // Shortened so this cannot still be ringing by the time a fast scan finishes and
         // scanComplete fires -- that overlap was reading as a second note stacked on this one.
         // Pitch, level and air are untouched.
-        play([Voice(fundamental: 349.23, duration: 0.85, level: 0.65, attack: 0.32, air: 0.68)])
+        play([Voice(fundamental: 349.23, duration: 1.25, level: 0.65, attack: 0.3, air: 0.68)])
     }
 
     /// Two notes a fifth apart, the second drifting in well after the first.

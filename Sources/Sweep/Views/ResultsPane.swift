@@ -337,7 +337,7 @@ private struct SummaryCard: View {
                     .foregroundStyle(.white)
                 Spacer()
                 Button {
-                    model.section = jumpTo
+                    model.select(jumpTo)
                 } label: {
                     Text("See all")
                         .font(.system(size: 11.5, weight: .medium))

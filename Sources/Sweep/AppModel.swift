@@ -205,6 +205,28 @@ final class AppModel {
         return false
     }
 
+    /// The tool currently mid-scan, if any. Only one runs at a time: scans are heavy on
+    /// disk, and two at once make both slower and the numbers on screen untrustworthy.
+    var scanningSection: Section? {
+        states.first { if case .scanning = $0.value { return true }; return false }?.key
+    }
+
+    /// While a tool is scanning or showing what it found, the sidebar gets out of the way
+    /// and the window belongs to that one tool. Back brings the sidebar, and the other
+    /// tools, back.
+    var isFocused: Bool {
+        if section == .activity { return false }
+        if completion != nil { return true }
+        if case .idle = currentState { return false }
+        return true
+    }
+
+    /// Switching tools, from anywhere. Ignored while a scan is in flight.
+    func select(_ s: Section) {
+        guard scanningSection == nil else { return }
+        section = s
+    }
+
     /// Groups shown by the current section, if it is a group-based one.
     var currentGroups: [ScanGroup] {
         get {
@@ -287,6 +309,8 @@ final class AppModel {
     func scan() {
         let target = section
         guard target != .activity else { return }
+        // One at a time. A second scan started elsewhere would fight this one for the disk.
+        guard scanningSection == nil || scanningSection == target else { return }
         let generation = UUID()
         scanGeneration[target] = generation
         completion = nil
