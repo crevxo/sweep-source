@@ -247,6 +247,7 @@ private struct TrashTile: View {
                 // Two taps rather than a dialog — sheets from a menu bar popover are unreliable,
                 // and this is irreversible.
                 Button {
+                    guard !model.isEmptyingTrash else { return }
                     if confirming {
                         model.emptyTrash()
                         confirming = false
@@ -254,11 +255,19 @@ private struct TrashTile: View {
                         confirming = true
                     }
                 } label: {
-                    Text(confirming ? "Tap again to confirm" : "Empty")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(confirming ? Color(hex: 0xFF9F45) : Color(hex: 0x8BB8FF))
+                    HStack(spacing: 6) {
+                        if model.isEmptyingTrash {
+                            ProgressView().controlSize(.mini)
+                        }
+                        Text(model.isEmptyingTrash
+                             ? "Emptying…"
+                             : (confirming ? "Tap again to confirm" : "Empty"))
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(confirming ? Color(hex: 0xFF9F45) : Color(hex: 0x8BB8FF))
+                    }
                 }
                 .buttonStyle(.plain)
+                .disabled(model.isEmptyingTrash)
                 .onChange(of: confirming) { _, isConfirming in
                     guard isConfirming else { return }
                     Task {

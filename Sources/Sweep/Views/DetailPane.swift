@@ -435,14 +435,22 @@ struct CompletionView: View {
                     Button {
                         emptying = true
                     } label: {
-                        Text("Empty Trash to reclaim \(formatBytes(summary.pendingInTrash))")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 20)
-                            .padding(.vertical, 9)
-                            .background(Capsule().fill(.white.opacity(0.18)))
+                        HStack(spacing: 8) {
+                            if model.isEmptyingTrash {
+                                ProgressView().controlSize(.small)
+                            }
+                            Text(model.isEmptyingTrash
+                                 ? "Emptying Trash…"
+                                 : "Empty Trash to reclaim \(formatBytes(summary.pendingInTrash))")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(.white)
+                        }
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 9)
+                        .background(Capsule().fill(.white.opacity(0.18)))
                     }
                     .buttonStyle(.plain)
+                    .disabled(model.isEmptyingTrash)
                 }
                 .padding(.horizontal, 26)
                 .padding(.vertical, 18)
@@ -495,6 +503,7 @@ struct CompletionView: View {
             titleVisibility: .visible
         ) {
             Button("Empty Trash", role: .destructive) { model.emptyTrash() }
+                .disabled(model.isEmptyingTrash)
             Button("Cancel", role: .cancel) { }
         } message: {
             Text("This erases the whole Trash, including anything you put there yourself. It cannot be undone.")

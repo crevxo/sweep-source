@@ -173,6 +173,9 @@ final class AppModel {
 
     /// Set when a clean finishes, which swaps the whole pane for the finish screen.
     var completion: CleanupSummary? = nil
+    /// Trash deletion can take minutes when it contains many small files. Keep it off the
+    /// main actor and expose one shared state so every button stays responsive and disabled.
+    var isEmptyingTrash = false
 
     var hasFullDiskAccess: Bool = FileUtils.hasFullDiskAccess()
 
@@ -728,16 +731,30 @@ final class AppModel {
 
     /// Used by the finish screen so the reclaimed space becomes real.
     func emptyTrash() {
-        let freed = FileUtils.emptyTrash()
-        refreshDiskNumbers()
-        if freed > 0 { Sound.removed() }
-        invalidateOtherSections()
-        if var summary = completion {
-            summary.pendingInTrash = 0
-            summary.freeAfter = freeSpace
-            completion = summary
+        guard !isEmptyingTrash else { return }
+        isEmptyingTrash = true
+
+        Task {
+            let result = await Task.detached(priority: .userInitiated) {
+                let freed = FileUtils.emptyTrash()
+                let trash = FileUtils.home.appending(path: ".Trash")
+                let remaining = FileUtils.size(of: trash)
+                return (freed: freed, remaining: remaining)
+            }.value
+
+            isEmptyingTrash = false
+            refreshDiskNumbers()
+            if result.freed > 0 { Sound.removed() }
+            invalidateOtherSections()
+            if var summary = completion {
+                summary.pendingInTrash = result.remaining
+                summary.freeAfter = freeSpace
+                completion = summary
+            }
+            if result.freed > 0 {
+                activity.add(bytes: result.freed, items: 0, kind: "System Junk")
+            }
         }
-        if freed > 0 { activity.add(bytes: freed, items: 0, kind: "System Junk") }
     }
 
     func refreshDiskNumbers() {
