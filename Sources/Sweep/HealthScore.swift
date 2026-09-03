@@ -14,6 +14,10 @@ struct HealthFactor: Identifiable {
     var weight: Double
     /// Shown when the factor is dragging the score down.
     var advice: String?
+    /// What would raise this factor, written so it is actionable even when the factor is
+    /// merely short of perfect. Unlike `advice` this is not gated on a threshold, so the
+    /// card always has something concrete to offer instead of going blank.
+    var fix: String = ""
 
     var isProblem: Bool { score < 0.6 }
 }
@@ -54,6 +58,15 @@ struct HealthReport {
     var problems: [HealthFactor] {
         factors.filter(\.isProblem).sorted { $0.score < $1.score }
     }
+
+    /// What the user can actually do, worst factor first. Capped at three so the card stays
+    /// a short list of next steps rather than a chore chart. Factors with no real headroom
+    /// are left out, so a genuinely healthy Mac returns nothing rather than busywork.
+    var improvements: [HealthFactor] {
+        Array(factors.filter { $0.score < 0.97 && !$0.fix.isEmpty }
+                     .sorted { $0.score < $1.score }
+                     .prefix(3))
+    }
 }
 
 enum HealthMonitor {
@@ -73,7 +86,10 @@ enum HealthMonitor {
             reading: "\(formatBytes(freeSpace)) free · \(Int(freeFraction * 100))%",
             score: ramp(freeFraction, bad: 0.05, good: 0.25),
             weight: 30,
-            advice: freeFraction < 0.15 ? "Run Smart Care. macOS needs free space for swap and updates." : nil
+            advice: freeFraction < 0.15 ? "Run Smart Care. macOS needs free space for swap and updates." : nil,
+            fix: freeFraction < 0.15
+                ? "Run Smart Care, then look through Large Files. macOS needs free space for swap and updates."
+                : "Clear out junk with Smart Care to keep headroom for swap and updates."
         ))
 
         // Uptime — long stretches without a restart leak memory and pile up stale state.
@@ -84,7 +100,10 @@ enum HealthMonitor {
             reading: uptimeText(days),
             score: ramp(days, bad: 30, good: 3, inverted: true),
             weight: 15,
-            advice: days >= 10 ? "Restart your Mac. It has been running for \(Int(days)) days." : nil
+            advice: days >= 10 ? "Restart your Mac. It has been running for \(Int(days)) days." : nil,
+            fix: days >= 10
+                ? "Restart your Mac. It has been running for \(Int(days)) days, and memory and caches never fully reset until it does."
+                : "Restart when it is convenient. It clears leaked memory and stale caches."
         ))
 
         factors.append(HealthFactor(
@@ -93,7 +112,10 @@ enum HealthMonitor {
             reading: "\(Int(memoryPressure * 100))% in use",
             score: ramp(memoryPressure, bad: 0.95, good: 0.60, inverted: true),
             weight: 20,
-            advice: memoryPressure > 0.85 ? "Quit whatever is holding the most memory." : nil
+            advice: memoryPressure > 0.85 ? "Quit whatever is holding the most memory." : nil,
+            fix: memoryPressure > 0.85
+                ? "Quit whatever is holding the most memory — the Memory tile in the menu bar names it."
+                : "Close apps and browser tabs you are done with to give memory room."
         ))
 
         // Swap is the clearest sign RAM has actually run out, rather than merely being busy.
@@ -104,7 +126,10 @@ enum HealthMonitor {
             reading: swap == 0 ? "None" : formatBytes(swap),
             score: ramp(Double(swap), bad: 8_589_934_592, good: 0, inverted: true),
             weight: 10,
-            advice: swap > 4_294_967_296 ? "Your Mac is paging to disk. A restart or fewer open apps will help." : nil
+            advice: swap > 4_294_967_296 ? "Your Mac is paging to disk. A restart or fewer open apps will help." : nil,
+            fix: swap > 2_147_483_648
+                ? "Your Mac has run out of RAM and is paging to disk, which makes everything slower. Close some apps, or restart."
+                : "Keep fewer heavy apps open at once so macOS does not need to page to disk."
         ))
 
         factors.append(HealthFactor(
@@ -113,7 +138,10 @@ enum HealthMonitor {
             reading: "\(Int(cpuLoad * 100))%",
             score: ramp(cpuLoad, bad: 0.90, good: 0.30, inverted: true),
             weight: 10,
-            advice: cpuLoad > 0.8 ? "CPU use is high. Check the top process." : nil
+            advice: cpuLoad > 0.8 ? "CPU use is high. Check the top process." : nil,
+            fix: cpuLoad > 0.8
+                ? "Something is pinning the CPU. Check the top process in the menu bar and quit it if you do not need it."
+                : "Quit background apps that are still working when you are not using them."
         ))
 
         let smart = smartStatus()
@@ -123,7 +151,8 @@ enum HealthMonitor {
             reading: smart.label,
             score: smart.ok ? 1 : 0,
             weight: 10,
-            advice: smart.ok ? nil : "The drive is reporting problems. Back up now."
+            advice: smart.ok ? nil : "The drive is reporting problems. Back up now.",
+            fix: smart.ok ? "" : "The drive is reporting problems. Back up now — this is hardware, and cleaning will not fix it."
         ))
 
         if let backgroundItems {
@@ -133,7 +162,8 @@ enum HealthMonitor {
                 reading: "\(backgroundItems) running at login",
                 score: ramp(Double(backgroundItems), bad: 25, good: 5, inverted: true),
                 weight: 5,
-                advice: backgroundItems > 12 ? "Trim these in Performance to speed up boot." : nil
+                advice: backgroundItems > 12 ? "Trim these in Performance to speed up boot." : nil,
+                fix: "Trim login items in Performance so fewer things start with your Mac."
             ))
         }
 

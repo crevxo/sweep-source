@@ -70,12 +70,14 @@ struct MenuBarView: View {
             }
             .padding(.bottom, 2)
 
-            if let worst = model.health.problems.first, let advice = worst.advice {
+            // The single best next step, on the same footing as the score itself. Gating this
+            // on a threshold left the tile showing a middling number and no way to act on it.
+            if let step = model.health.improvements.first {
                 HStack(spacing: 8) {
                     Image(systemName: "lightbulb.fill")
                         .font(.system(size: 11))
                         .foregroundStyle(Color(hex: 0xFFC24B))
-                    Text(advice)
+                    Text(step.fix)
                         .font(.system(size: 11.5))
                         .foregroundStyle(.white.opacity(0.75))
                         .fixedSize(horizontal: false, vertical: true)

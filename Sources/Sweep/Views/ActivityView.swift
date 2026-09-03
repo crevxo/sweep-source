@@ -142,26 +142,64 @@ private struct MacHealthCard: View {
                     }
                 }
 
-                if let worst = model.health.problems.first, let advice = worst.advice {
-                    HStack(spacing: 8) {
-                        Image(systemName: "lightbulb.fill")
-                            .font(.system(size: 11))
-                            .foregroundStyle(Color(hex: 0xFFC24B))
-                        Text(advice)
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.white.opacity(0.72))
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 0)
-                    }
-                    .padding(10)
-                    .background(.white.opacity(0.06))
-                    .glassCard(9)
-                }
+                // Always present. A score with no explanation of how to move it is just a
+                // number, so the card ends with the actual next steps rather than showing
+                // advice only once a reading has crossed some threshold.
+                HealthAdvice(improvements: model.health.improvements)
             }
         }
         .task {
             model.refreshDiskNumbers()
         }
+    }
+}
+
+/// The "what you can do about it" half of the health card. Ranked worst-first, and honest
+/// when there is nothing left worth doing.
+private struct HealthAdvice: View {
+    let improvements: [HealthFactor]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 7) {
+                Image(systemName: "lightbulb.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color(hex: 0xFFC24B))
+                Text(improvements.isEmpty ? "Nothing to do" : "How to improve")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.9))
+                Spacer(minLength: 0)
+            }
+
+            if improvements.isEmpty {
+                Text("Every reading is where it should be. Check back after a few days of use.")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.white.opacity(0.68))
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                ForEach(improvements) { factor in
+                    HStack(alignment: .top, spacing: 8) {
+                        // Ties the step back to the row above it, so it is obvious which
+                        // reading each suggestion is about.
+                        Image(systemName: factor.icon)
+                            .font(.system(size: 10))
+                            .foregroundStyle(.white.opacity(0.45))
+                            .frame(width: 14)
+                            .padding(.top, 1.5)
+
+                        Text(factor.fix)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.white.opacity(0.72))
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        Spacer(minLength: 0)
+                    }
+                }
+            }
+        }
+        .padding(10)
+        .background(.white.opacity(0.06))
+        .glassCard(9)
     }
 }
 
