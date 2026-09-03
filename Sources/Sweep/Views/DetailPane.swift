@@ -317,40 +317,25 @@ struct ScanningView: View {
                     .font(.system(size: 26, weight: .semibold))
                     .foregroundStyle(.white)
 
-                // A single sheen lives inside the filled segment below. There used to be a
-                // second one sweeping the whole track underneath it on its own clock, and the
-                // two would periodically cross paths and show up as two overlapping highlights
-                // at once. One sheen, one clock.
                 ZStack(alignment: .leading) {
                     Capsule()
                         .fill(.white.opacity(0.15))
 
                     GeometryReader { geo in
-                        TimelineView(.animation) { context in
-                            let phase = context.date.timeIntervalSinceReferenceDate
-
-                            if tick.isDeterminate {
-                                let width = max(6, geo.size.width * tick.fraction)
-                                Capsule()
-                                    .fill(accent)
-                                    .frame(width: width)
-                                    // A sheen travelling along the filled part, so the bar is
-                                    // never completely still between progress updates.
-                                    .overlay(alignment: .leading) {
-                                        Capsule()
-                                            .fill(
-                                                LinearGradient(
-                                                    colors: [.clear, .white.opacity(0.55), .clear],
-                                                    startPoint: .leading, endPoint: .trailing
-                                                )
-                                            )
-                                            .frame(width: 70)
-                                            .offset(x: (phase * 150).truncatingRemainder(dividingBy: width + 70) - 70)
-                                            .clipShape(Capsule())
-                                    }
-                                    .clipShape(Capsule())
-                                    .animation(.easeInOut(duration: 0.35), value: tick.fraction)
-                            } else {
+                        if tick.isDeterminate {
+                            Capsule()
+                                .fill(
+                                    LinearGradient(
+                                        colors: [accent.opacity(0.82), accent],
+                                        startPoint: .leading,
+                                        endPoint: .trailing
+                                    )
+                                )
+                                .frame(width: max(6, geo.size.width * tick.fraction))
+                                .animation(.easeInOut(duration: 0.35), value: tick.fraction)
+                        } else {
+                            TimelineView(.animation) { context in
+                                let phase = context.date.timeIntervalSinceReferenceDate
                                 // Nothing to measure, so a segment sweeps back and forth.
                                 let travel = geo.size.width * 0.7
                                 let swing = (sin(phase * 1.9) + 1) / 2
