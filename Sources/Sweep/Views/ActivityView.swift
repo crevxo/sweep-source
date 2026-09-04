@@ -8,14 +8,20 @@ struct ActivityView: View {
             VStack(spacing: 14) {
                 header
 
-                // Mac Health is much taller than the small stat cards, so it is paired with two
-                // of them stacked. Every row then stretches its cards to match the tallest,
-                // which is what keeps holes from opening up between them.
+                // Mac Health is much taller than the small stat cards, so it is paired with
+                // two of them stacked. Those two keep their own height rather than being
+                // stretched to fill the column: stretching them just opened a large empty
+                // area inside each card, under content that had already finished. The slack
+                // goes to the spacer instead, where it reads as layout rather than as a hole
+                // in a card.
                 EqualHeightRow {
                     MacHealthCard()
                     VStack(spacing: 14) {
                         StorageClearedCard()
+                            .fixedSize(horizontal: false, vertical: true)
                         TimeSavedCard()
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
                     }
                 }
 
