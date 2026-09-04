@@ -68,6 +68,9 @@ private struct EqualHeightRow<Content: View>: View {
 private struct Card<Content: View>: View {
     var title: String
     var icon: String
+    /// Optional control pinned to the right of the title, for cards that own a mode of
+    /// their own rather than just showing readings.
+    var accessory: AnyView? = nil
     @ViewBuilder var content: Content
 
     @Environment(AppModel.self) private var model
@@ -81,6 +84,10 @@ private struct Card<Content: View>: View {
                 Text(title)
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.9))
+                if let accessory {
+                    Spacer(minLength: 8)
+                    accessory
+                }
             }
             content
         }
@@ -92,6 +99,9 @@ private struct Card<Content: View>: View {
 
 private struct MacHealthCard: View {
     @Environment(AppModel.self) private var model
+    /// Off by default: the readings are the point, and the explanations are there for the
+    /// one time someone wonders what swap is.
+    @State private var explaining = false
 
     private var color: Color {
         switch model.health.score {
@@ -104,7 +114,23 @@ private struct MacHealthCard: View {
     }
 
     var body: some View {
-        Card(title: "Mac Health", icon: "heart.fill") {
+        Card(
+            title: "Mac Health",
+            icon: "heart.fill",
+            accessory: AnyView(
+                Button {
+                    withAnimation(.spring(response: 0.35, dampingFraction: 0.9)) {
+                        explaining.toggle()
+                    }
+                } label: {
+                    Image(systemName: explaining ? "info.circle.fill" : "info.circle")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.white.opacity(explaining ? 0.95 : 0.5))
+                }
+                .buttonStyle(.plain)
+                .help(explaining ? "Hide what each reading means" : "What does each reading mean?")
+            )
+        ) {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(alignment: .center, spacing: 16) {
                     // The dial carries the number; the word carries the meaning.
@@ -136,9 +162,9 @@ private struct MacHealthCard: View {
 
                 Divider().overlay(.white.opacity(0.10))
 
-                VStack(spacing: 9) {
+                VStack(spacing: explaining ? 13 : 9) {
                     ForEach(model.health.factors) { factor in
-                        HealthFactorRow(factor: factor)
+                        HealthFactorRow(factor: factor, explaining: explaining)
                     }
                 }
 
@@ -205,6 +231,7 @@ private struct HealthAdvice: View {
 
 private struct HealthFactorRow: View {
     let factor: HealthFactor
+    var explaining: Bool = false
 
     private var color: Color {
         switch factor.score {
@@ -215,29 +242,42 @@ private struct HealthFactorRow: View {
     }
 
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: factor.icon)
-                .font(.system(size: 11.5))
-                .foregroundStyle(.white.opacity(0.6))
-                .frame(width: 18)
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 10) {
+                Image(systemName: factor.icon)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.white.opacity(0.6))
+                    .frame(width: 18)
 
-            Text(factor.name)
-                .font(.system(size: 12.5))
-                .foregroundStyle(.white.opacity(0.85))
+                Text(factor.name)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.white.opacity(0.85))
 
-            Spacer(minLength: 8)
+                Spacer(minLength: 8)
 
-            Text(factor.reading)
-                .font(.system(size: 12))
-                .foregroundStyle(.white.opacity(0.6))
-                .lineLimit(1)
+                Text(factor.reading)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.6))
+                    .lineLimit(1)
 
-            // A short bar reads faster than a second number.
-            ZStack(alignment: .leading) {
-                Capsule().fill(.white.opacity(0.13))
-                Capsule().fill(color).frame(width: max(3, 44 * factor.score))
+                // A short bar reads faster than a second number.
+                ZStack(alignment: .leading) {
+                    Capsule().fill(.white.opacity(0.13))
+                    Capsule().fill(color).frame(width: max(3, 44 * factor.score))
+                }
+                .frame(width: 44, height: 5)
             }
-            .frame(width: 44, height: 5)
+
+            if explaining, !factor.explanation.isEmpty {
+                Text(factor.explanation)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.white.opacity(0.58))
+                    .fixedSize(horizontal: false, vertical: true)
+                    // Lines up under the label rather than the icon, so the block reads as
+                    // belonging to the row above it.
+                    .padding(.leading, 28)
+                    .padding(.trailing, 4)
+            }
         }
     }
 }
