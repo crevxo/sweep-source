@@ -29,6 +29,7 @@ enum FileUtils {
 
         var checked = 0
         for case let child as URL in e {
+            if ScanWork.isCancelled { break }
             checked += 1
             if let deadline, checked % 256 == 0, Date() > deadline { break }
             guard let v = try? child.resourceValues(forKeys: sizeKeySet), v.isRegularFile == true else { continue }
@@ -46,10 +47,13 @@ enum FileUtils {
     /// is several times faster than walking each one after the other.
     static func sizes(of urls: [URL], deadline: Date? = nil) -> [Int64] {
         guard !urls.isEmpty else { return [] }
+        let cancellation = ScanWork.cancellation
         var results = [Int64](repeating: 0, count: urls.count)
         results.withUnsafeMutableBufferPointer { buffer in
             DispatchQueue.concurrentPerform(iterations: urls.count) { index in
-                buffer[index] = size(of: urls[index], deadline: deadline)
+                buffer[index] = ScanWork.$cancellation.withValue(cancellation) {
+                    size(of: urls[index], deadline: deadline)
+                }
             }
         }
         return results
@@ -85,6 +89,7 @@ enum FileUtils {
 
         var counter = 0
         for case let url as URL in enumerator {
+            if ScanWork.isCancelled { break }
             guard let values = try? url.resourceValues(forKeys: keySet) else { continue }
 
             if values.isDirectory == true {
@@ -119,7 +124,7 @@ enum FileUtils {
     /// Done in one place because the home path has no trailing slash, so naively replacing it
     /// with "~/" leaves a doubled separator.
     static func displayPath(_ url: URL) -> String {
-        let path = url.path(percentEncoded: false)
+        let path = url.standardizedFileURL.path(percentEncoded: false)
         var home = self.home.path(percentEncoded: false)
         if home.hasSuffix("/") { home.removeLast() }
         guard path == home || path.hasPrefix(home + "/") else { return path }

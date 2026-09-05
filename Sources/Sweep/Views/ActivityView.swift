@@ -30,6 +30,8 @@ struct ActivityView: View {
                     RecentActivityCard()
                 }
 
+                StorageOverviewView()
+
                 RemovalCard()
 
                 RecommendationsCard()
@@ -294,7 +296,7 @@ private struct StorageClearedCard: View {
     private let palette: [Color] = [Color(hex: 0x39D96B), Color(hex: 0x35D6DE), Color(hex: 0x4FA3FF)]
 
     var body: some View {
-        Card(title: "Storage Cleared", icon: "chart.bar.fill") {
+        Card(title: "Verified Space Freed", icon: "chart.bar.fill") {
             let breakdown = model.activity.byKind()
             let total = model.activity.lifetimeBytes
 
@@ -651,10 +653,14 @@ private struct RemovalCard: View {
 
 private struct RecentActivityCard: View {
     @Environment(AppModel.self) private var model
+    @State private var showingHistory = false
 
     var body: some View {
-        Card(title: "Recent Cleans", icon: "clock.arrow.circlepath") {
+        Card(title: "Recent Cleans", icon: "clock.arrow.circlepath", accessory: AnyView(
+            Button("View History") { showingHistory = true }.buttonStyle(.plain).foregroundStyle(model.section.accent)
+        )) {
             let records = Array(model.activity.records.prefix(8))
+            Color.clear.frame(height: 0).sheet(isPresented: $showingHistory) { CleanupHistoryView() }
 
             if records.isEmpty {
                 Text("Nothing yet. Anything you clean will be listed here with the date and how much it saved.")
@@ -681,7 +687,7 @@ private struct RecentActivityCard: View {
                             .font(.system(size: 11.5))
                             .foregroundStyle(.white.opacity(0.45))
 
-                        Text(formatBytes(record.bytes))
+                        Text(record.reclaimedBytes.map { formatBytes($0) + " freed" } ?? "Legacy")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(.white)
                             .frame(width: 82, alignment: .trailing)

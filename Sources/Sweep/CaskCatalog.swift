@@ -29,6 +29,12 @@ enum CaskCatalog {
         return patterns.flatMap(resolve)
     }
 
+    static func overlaps(_ first: URL, _ second: URL) -> Bool {
+        let a = first.standardizedFileURL.resolvingSymlinksInPath().path
+        let b = second.standardizedFileURL.resolvingSymlinksInPath().path
+        return a == b || a.hasPrefix(b + "/") || b.hasPrefix(a + "/")
+    }
+
     /// Every app in the catalog, for spotting leftovers whose app is long gone.
     static var allAppNames: [String] { Array(catalog.keys) }
 

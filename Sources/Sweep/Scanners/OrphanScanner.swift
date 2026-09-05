@@ -50,19 +50,21 @@ enum OrphanScanner {
     ]
 
     static func scan(progress: @escaping ProgressReport) async -> [ScanGroup] {
-        await Task.detached(priority: .userInitiated) { run(progress: progress) }.value
+        await ScanWork.run { run(progress: progress) }
     }
 
     private static func run(progress: @escaping ProgressReport) -> [ScanGroup] {
         progress("Reading installed apps", 0.1)
-        let installed = installedBundleIdentifiers()
-        let appNames = installedAppNames()
+        let appPaths = installedAppPaths()
+        if ScanWork.isCancelled { return [] }
+        let installed = installedBundleIdentifiers(in: appPaths)
+        let appNames = Set(appPaths.map { normalise($0.deletingPathExtension().lastPathComponent) })
 
         progress("Looking for orphaned files", 0.4)
         var orphans = findOrphans(installed: installed)
 
         progress("Checking known app leftovers", 0.6)
-        let caskOrphans = findCaskOrphans(installedAppNames: installedAppFileNames())
+        let caskOrphans = findCaskOrphans(installedAppNames: Set(appPaths.map { $0.lastPathComponent }))
 
         progress("Checking tool data", 0.7)
         let abandoned = findAbandonedToolData(installedApps: appNames)
@@ -129,21 +131,15 @@ enum OrphanScanner {
             .map { URL(fileURLWithPath: String($0)) }
     }
 
-    private static func installedBundleIdentifiers() -> Set<String> {
+    private static func installedBundleIdentifiers(in appPaths: [URL]) -> Set<String> {
         var ids = Set<String>()
-        for app in installedAppPaths() {
+        for app in appPaths {
             guard let data = try? Data(contentsOf: app.appending(path: "Contents/Info.plist")),
                   let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
                   let id = plist["CFBundleIdentifier"] as? String else { continue }
             ids.insert(id.lowercased())
         }
         return ids
-    }
-
-    private static func installedAppNames() -> Set<String> {
-        Set(installedAppPaths().map {
-            normalise($0.deletingPathExtension().lastPathComponent)
-        })
     }
 
     // MARK: - Orphans
@@ -153,6 +149,7 @@ enum OrphanScanner {
         var found: [ScanItem] = []
 
         for location in leftoverLocations {
+            if ScanWork.isCancelled { return [] }
             let dir = h.appending(path: location.path)
             guard FileUtils.exists(dir) else { continue }
 
@@ -243,10 +240,6 @@ enum OrphanScanner {
 
     // MARK: - Curated leftovers
 
-    private static func installedAppFileNames() -> Set<String> {
-        Set(installedAppPaths().map { $0.lastPathComponent })
-    }
-
     /// Walks the curated catalogue rather than the filesystem: for every app Homebrew knows
     /// about that is NOT installed here, check whether its known leftovers are still present.
     /// Far more confident than name-matching, because the paths are hand-verified.
@@ -262,10 +255,17 @@ enum OrphanScanner {
         var seen = Set<String>()
         var checked = 0
 
-        for appName in CaskCatalog.allAppNames where !installedAppNames.contains(appName) {
+        let installedNames = Set(installedAppNames.map { $0.lowercased() })
+        let claimed = CaskCatalog.allAppNames.filter { installedNames.contains($0.lowercased()) }
+            .flatMap { CaskCatalog.leftovers(forAppNamed: $0) }
+        let claimedIndex = PathIndex(claimed)
+        for appName in CaskCatalog.allAppNames where !installedNames.contains(appName.lowercased()) {
+            if ScanWork.isCancelled { return [] }
             checked += 1
             if checked % 64 == 0 && Date() > deadline { break }
-            let leftovers = CaskCatalog.leftovers(forAppNamed: appName)
+            let leftovers = CaskCatalog.leftovers(forAppNamed: appName).filter { candidate in
+                !claimedIndex.overlaps(candidate)
+            }
             guard !leftovers.isEmpty else { continue }
 
             var total: Int64 = 0
@@ -309,6 +309,7 @@ enum OrphanScanner {
         var found: [ScanItem] = []
 
         for entry in toolDataFolders {
+            if ScanWork.isCancelled { return [] }
             let dir = h.appending(path: entry.folder)
             guard FileUtils.exists(dir), !SafetyList.isProtected(dir) else { continue }
             guard !isToolInstalled(entry) else { continue }

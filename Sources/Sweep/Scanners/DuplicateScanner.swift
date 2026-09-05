@@ -9,7 +9,7 @@ enum DuplicateScanner {
     static let imageMinimumSize: Int64 = 80 * 1024
 
     static func scan(progress: @escaping ProgressReport) async -> [ScanGroup] {
-        await Task.detached(priority: .userInitiated) { run(progress: progress) }.value
+        await ScanWork.run { run(progress: progress) }
     }
 
     private static func run(progress: @escaping ProgressReport) -> [ScanGroup] {
@@ -40,17 +40,12 @@ enum DuplicateScanner {
         var matchedPaths = Set<String>()
 
         for (size, urls) in candidates {
+            if ScanWork.isCancelled { return [] }
             processed += 1
             progress("Comparing \(urls.count) files of \(formatBytes(size))",
                      Double(processed) / Double(max(1, candidates.count)))
 
-            var byHash: [String: [URL]] = [:]
-            for url in urls {
-                guard let digest = fingerprint(url) else { continue }
-                byHash[digest, default: []].append(url)
-            }
-
-            for (_, matches) in byHash where matches.count > 1 {
+            for matches in confirmedDuplicates(urls) {
                 matches.forEach { matchedPaths.insert($0.path) }
                 // Keep the oldest copy — usually the original — and offer the rest.
                 let sorted = matches.sorted {
@@ -71,7 +66,8 @@ enum DuplicateScanner {
                     icon: "doc.on.doc.fill",
                     note: "\(matches.count) identical copies · \(formatBytes(size)) each",
                     items: items,
-                    expanded: true
+                    expanded: true,
+                    duplicateKind: .exact
                 ))
             }
         }
@@ -90,7 +86,7 @@ enum DuplicateScanner {
     // MARK: - Visually similar images
 
     /// Groups images whose appearance matches, even though their bytes do not.
-    private static func similarImageGroups(
+    static func similarImageGroups(
         _ images: [(url: URL, size: Int64)],
         alreadyMatched: Set<String>
     ) -> [ScanGroup] {
@@ -98,10 +94,13 @@ enum DuplicateScanner {
         guard candidates.count > 1 else { return [] }
 
         // Hashing decodes a thumbnail per file, so it is worth doing in parallel.
+        let cancellation = ScanWork.cancellation
         var hashes = [UInt64?](repeating: nil, count: candidates.count)
         hashes.withUnsafeMutableBufferPointer { buffer in
             DispatchQueue.concurrentPerform(iterations: candidates.count) { index in
-                buffer[index] = ImageHash.hash(of: candidates[index].url)
+                if cancellation?.isCancelled != true {
+                    buffer[index] = autoreleasepool { ImageHash.hash(of: candidates[index].url) }
+                }
             }
         }
 
@@ -109,10 +108,12 @@ enum DuplicateScanner {
         var groups: [ScanGroup] = []
 
         for i in candidates.indices {
+            if ScanWork.isCancelled { return [] }
             guard !used.contains(i), hashes[i] != nil else { continue }
             var cluster = [i]
 
             for j in (i + 1)..<candidates.count {
+                if ScanWork.isCancelled { return [] }
                 guard !used.contains(j), let other = hashes[j] else { continue }
                 // Checked against every member, not just the first. Comparing only to the
                 // seed lets two images sit twice the threshold apart in the same group.
@@ -134,7 +135,7 @@ enum DuplicateScanner {
                     url: entry.url,
                     size: entry.size,
                     detail: shortPath(entry.url) + (position == 0 ? "  ·  keeping this one (largest)" : ""),
-                    selected: position > 0,
+                    selected: false,
                     isKeeper: position == 0
                 )
             }
@@ -142,30 +143,56 @@ enum DuplicateScanner {
             groups.append(ScanGroup(
                 name: candidates[sorted[0]].url.lastPathComponent,
                 icon: "photo.stack.fill",
-                note: "\(cluster.count) images that look the same",
-                items: items
+                note: "\(cluster.count) similar pictures — compare before removing",
+                items: items,
+                duplicateKind: .similar
             ))
         }
         return groups
     }
 
-    /// Size plus a hash of the head, middle and tail. Cheaper than reading whole files and
-    /// still safe enough that a false match would be an act of God.
-    private static func fingerprint(_ url: URL) -> String? {
+    /// A short prefix rejects obvious mismatches; only full-file hashes establish equality.
+    static func confirmedDuplicates(_ urls: [URL]) -> [[URL]] {
+        var prefixes: [SHA256.Digest: [URL]] = [:]
+        for url in urls {
+            if ScanWork.isCancelled { return [] }
+            guard let handle = try? FileHandle(forReadingFrom: url) else { continue }
+            defer { try? handle.close() }
+            guard let data = try? handle.read(upToCount: 64 * 1024), !data.isEmpty else { continue }
+            prefixes[SHA256.hash(data: data), default: []].append(url)
+        }
+        var result: [[URL]] = []
+        for candidates in prefixes.values where candidates.count > 1 {
+            var hashes: [String: [URL]] = [:]
+            for url in candidates {
+                if ScanWork.isCancelled { return [] }
+                guard let hash = fingerprint(url) else { continue }
+                hashes[hash, default: []].append(url)
+            }
+            result += hashes.values.filter { $0.count > 1 }
+        }
+        return result
+    }
+
+    /// Hash every byte. A read failure or a file changing during hashing invalidates the result.
+    static func fingerprint(_ url: URL) -> String? {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? handle.close() }
-
-        guard let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize else { return nil }
-        let chunk = 128 * 1024
+        let keys: Set<URLResourceKey> = [.fileSizeKey, .contentModificationDateKey]
+        guard let before = try? url.resourceValues(forKeys: keys), let size = before.fileSize else { return nil }
         var hasher = SHA256()
-        hasher.update(data: withUnsafeBytes(of: Int64(size)) { Data($0) })
-
-        let offsets = size <= chunk * 3 ? [0] : [0, size / 2, max(0, size - chunk)]
-        for offset in offsets {
-            try? handle.seek(toOffset: UInt64(offset))
-            guard let data = try? handle.read(upToCount: chunk) else { continue }
-            hasher.update(data: data)
-        }
+        var bytesRead = 0
+        do {
+            while true {
+                if ScanWork.isCancelled { return nil }
+                guard let data = try handle.read(upToCount: 1024 * 1024), !data.isEmpty else { break }
+                bytesRead += data.count
+                hasher.update(data: data)
+            }
+            let after = try url.resourceValues(forKeys: keys)
+            guard bytesRead == size, after.fileSize == size,
+                  before.contentModificationDate == after.contentModificationDate else { return nil }
+        } catch { return nil }
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 

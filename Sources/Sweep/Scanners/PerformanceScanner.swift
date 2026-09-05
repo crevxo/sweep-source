@@ -48,7 +48,7 @@ enum PerformanceScanner {
 
     /// Login items and background agents, as two groups.
     static func scan(progress: @escaping ProgressReport) async -> [ScanGroup] {
-        await Task.detached(priority: .userInitiated) { collect(progress: progress) }.value
+        await ScanWork.run { collect(progress: progress) }
     }
 
     private static func collect(progress: @escaping ProgressReport) -> [ScanGroup] {
@@ -175,14 +175,17 @@ enum PerformanceScanner {
         return words.isEmpty ? base : words.prefix(1).uppercased() + words.dropFirst()
     }
 
-    static func removeLoginItem(named name: String) {
+    static func removeLoginItem(named name: String) -> Bool {
+        let name = name.replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
         let script = "tell application \"System Events\" to delete login item \"\(name)\""
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
         process.arguments = ["-e", script]
         process.standardError = FileHandle.nullDevice
-        try? process.run()
+        guard (try? process.run()) != nil else { return false }
         process.waitUntilExit()
+        return process.terminationStatus == 0
     }
 
     /// Unloads an agent before its plist goes to the Trash, so it stops now rather than at reboot.

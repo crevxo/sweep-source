@@ -5,7 +5,7 @@ enum ClutterScanner {
     static let minimumSize: Int64 = 100 * 1024 * 1024   // 100 MB
 
     static func scan(progress: @escaping ProgressReport) async -> [ScanGroup] {
-        await Task.detached(priority: .userInitiated) { walk(progress: progress) }.value
+        await ScanWork.run { walk(progress: progress) }
     }
 
     private static func walk(progress: @escaping ProgressReport) -> [ScanGroup] {

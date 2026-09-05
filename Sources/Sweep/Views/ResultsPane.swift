@@ -110,7 +110,7 @@ private struct GroupsList: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 9) {
+            LazyVStack(spacing: 9) {
                 if model.currentGroups.isEmpty {
                     EmptyResult(text: "Nothing to clean here. Your Mac is already tidy.")
                 }
@@ -140,6 +140,7 @@ private struct GroupsList: View {
 private struct GroupRow: View {
     @Environment(AppModel.self) private var model
     let group: ScanGroup
+    @State private var comparing = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -167,6 +168,10 @@ private struct GroupRow: View {
 
                 Spacer()
 
+                if group.duplicateKind != nil {
+                    Button("Compare") { comparing = true }.buttonStyle(.plain)
+                        .font(.system(size: 12, weight: .semibold)).foregroundStyle(model.section.accent)
+                }
                 Text(group.items.isEmpty ? "" : "\(group.items.count) items")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.white.opacity(0.45))
@@ -207,6 +212,7 @@ private struct GroupRow: View {
         }
         .glassCard(13)
         .animation(.easeInOut(duration: 0.2), value: group.expanded)
+        .sheet(isPresented: $comparing) { DuplicateCompareView(groupID: group.id) }
     }
 }
 
@@ -236,6 +242,8 @@ private struct ItemRow: View {
                         .foregroundStyle(.white.opacity(0.45))
                         .lineLimit(1)
                 }
+                Text(FileExplainer.explain(item.url).risk.label)
+                    .font(.system(size: 10)).foregroundStyle(.white.opacity(0.5))
                 if item.isKeeper {
                     Text("RECOMMENDED COPY")
                         .font(.system(size: 9, weight: .bold))
@@ -272,7 +280,8 @@ private struct ItemRow: View {
                 ExplanationPopover(
                     explanation: FileExplainer.explain(
                         item.url,
-                        isOwnerInstalled: ownerRemoved ? false : nil
+                        isOwnerInstalled: ownerRemoved ? false : nil,
+                        permanent: item.permanentDelete || model.deletePermanently
                     )
                 )
             }
@@ -568,7 +577,7 @@ private struct MaintenancePanel: View {
 
 /// The "what is this?" panel. Everything in it is worked out locally from the path and
 /// what Sweep already knows about the file.
-private struct ExplanationPopover: View {
+struct ExplanationPopover: View {
     let explanation: FileExplainer.Explanation
 
     private var riskColor: Color {

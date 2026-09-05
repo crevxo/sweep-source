@@ -26,6 +26,7 @@ struct ScanGroup: Identifiable {
     var note: String?
     var items: [ScanItem]
     var expanded: Bool = false
+    var duplicateKind: DuplicateKind? = nil
 
     var total: Int64 { items.reduce(0) { $0 + $1.size } }
     var selectedTotal: Int64 { items.filter(\.selected).reduce(0) { $0 + $1.size } }
@@ -34,6 +35,8 @@ struct ScanGroup: Identifiable {
     }
     var noneSelected: Bool { items.allSatisfy { !$0.selected } }
 }
+
+enum DuplicateKind: String { case exact = "Exact copies", similar = "Similar pictures" }
 
 /// An installed app plus everything it left lying around.
 struct AppEntry: Identifiable, Hashable {
@@ -48,6 +51,8 @@ struct AppEntry: Identifiable, Hashable {
     var lastUsed: Date?
     var leftovers: [URL] = []
     var leftoverSize: Int64 = 0
+    var sharedFiles: [URL] = []
+    var settingsSize: Int64 = 0
 
     var totalSize: Int64 { size + leftoverSize }
 

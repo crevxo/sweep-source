@@ -8,6 +8,7 @@ let package = Package(
         .executableTarget(
             name: "Sweep",
             path: "Sources/Sweep"
-        )
+        ),
+        .testTarget(name: "SweepTests", dependencies: ["Sweep"])
     ]
 )

@@ -44,7 +44,8 @@ struct HealthReport {
         let totalWeight = factors.reduce(0) { $0 + $1.weight }
         guard totalWeight > 0 else { return 100 }
         let weighted = factors.reduce(0.0) { $0 + $1.score * $1.weight }
-        return Int((weighted / totalWeight * 100).rounded())
+        let score = Int((weighted / totalWeight * 100).rounded())
+        return factors.contains { $0.name == "Drive Health" && $0.score == 0 } ? min(score, 25) : score
     }
 
     var verdict: String {
@@ -76,9 +77,10 @@ enum HealthMonitor {
 
     /// `backgroundItems` is nil until Performance has actually been scanned — reporting a
     /// confident zero for something never measured would be a lie dressed as a green bar.
+    @MainActor
     static func report(freeSpace: Int64, totalSpace: Int64,
                        memoryPressure: Double, cpuLoad: Double,
-                       backgroundItems: Int?) -> HealthReport {
+                       assessment: HealthAssessment = HealthAssessment(), backgroundItems: Int?) -> HealthReport {
         var factors: [HealthFactor] = []
 
         // Storage — the heaviest single factor, since a full disk affects everything.
@@ -88,68 +90,47 @@ enum HealthMonitor {
             explanation: "Space left on the drive. macOS uses free space for swap and for installing updates, so it needs headroom long before the disk is actually full. Under about 10% things start failing rather than just slowing down.",
             icon: "internaldrive.fill",
             reading: "\(formatBytes(freeSpace)) free · \(Int(freeFraction * 100))%",
-            score: ramp(freeFraction, bad: 0.05, good: 0.25),
+            score: ramp(freeFraction, bad: 0.03, good: 0.15),
             weight: 30,
             advice: freeFraction < 0.15 ? "Run Smart Care. macOS needs free space for swap and updates." : nil,
             fix: freeFraction < 0.15
                 ? "Run Smart Care, then look through Large Files. macOS needs free space for swap and updates."
-                : "Clear out junk with Smart Care to keep headroom for swap and updates."
+                : ""
         ))
 
-        // Uptime — long stretches without a restart leak memory and pile up stale state.
         let days = daysSinceBoot()
         factors.append(HealthFactor(
             name: "Since Restart",
-            explanation: "Time since the last restart, measured from boot, so sleeping the Mac does not reset it. Memory that apps never handed back and caches that never rebuilt only clear on a restart.",
-            icon: "clock.arrow.circlepath",
-            reading: uptimeText(days),
-            score: ramp(days, bad: 30, good: 3, inverted: true),
-            weight: 15,
-            advice: days >= 10 ? "Restart your Mac. It has been running for \(Int(days)) days." : nil,
-            fix: days >= 10
-                ? "Restart your Mac. It has been running for \(Int(days)) days, and memory and caches never fully reset until it does."
-                : "Restart when it is convenient. It clears leaked memory and stale caches."
+            explanation: "Time since boot, including sleep. Uptime alone does not mean something is wrong; a restart is suggested only when memory strain persists.",
+            icon: "clock.arrow.circlepath", reading: uptimeText(days),
+            score: days >= 10 && assessment.memoryStrained ? 0.7 : 1, weight: 5,
+            advice: nil,
+            fix: days >= 10 && assessment.memoryStrained ? "If closing unused apps does not help, save your work and restart." : ""
         ))
-
         factors.append(HealthFactor(
-            name: "Memory Pressure",
-            explanation: "Active, wired and compressed memory as a share of installed RAM. Cached file data is left out, so this is memory genuinely spoken for, not macOS filling space it was not using anyway.",
-            icon: "memorychip.fill",
-            reading: "\(Int(memoryPressure * 100))% in use",
-            score: ramp(memoryPressure, bad: 0.95, good: 0.60, inverted: true),
-            weight: 20,
-            advice: memoryPressure > 0.85 ? "Quit whatever is holding the most memory." : nil,
-            fix: memoryPressure > 0.85
-                ? "Quit whatever is holding the most memory — the Memory tile in the menu bar names it."
-                : "Close apps and browser tabs you are done with to give memory room."
+            name: "RAM Usage",
+            explanation: "Active, wired and compressed RAM. High usage by itself is normal. Sweep looks for sustained high usage together with growing swap before recommending action.",
+            icon: "memorychip.fill", reading: "\(Int(memoryPressure * 100))% in use",
+            score: assessment.memoryStrained ? 0.5 : 1, weight: 20,
+            advice: assessment.memoryStrained ? "High RAM usage and growing swap have persisted for a minute." : nil,
+            fix: assessment.memoryStrained ? "Close unused heavy apps or tabs. High RAM use and growing swap have persisted for a minute." : ""
         ))
-
-        // Swap is the clearest sign RAM has actually run out, rather than merely being busy.
         let swap = swapUsed()
         factors.append(HealthFactor(
             name: "Swap Used",
-            explanation: "Memory macOS pushed out to the drive because RAM ran out. Reading it back is far slower than RAM, which is what makes a Mac feel sluggish rather than merely busy. It also writes to the SSD.",
-            icon: "arrow.left.arrow.right",
-            reading: swap == 0 ? "None" : formatBytes(swap),
-            score: ramp(Double(swap), bad: 8_589_934_592, good: 0, inverted: true),
-            weight: 10,
-            advice: swap > 4_294_967_296 ? "Your Mac is paging to disk. A restart or fewer open apps will help." : nil,
-            fix: swap > 2_147_483_648
-                ? "Your Mac has run out of RAM and is paging to disk, which makes everything slower. Close some apps, or restart."
-                : "Keep fewer heavy apps open at once so macOS does not need to page to disk."
+            explanation: "RAM contents stored on disk. Existing swap can remain after a busy period, so its size alone does not prove the Mac is currently struggling.",
+            icon: "arrow.left.arrow.right", reading: swap == 0 ? "None" : formatBytes(swap),
+            score: assessment.memoryStrained ? 0.6 : 1, weight: 10, advice: nil, fix: ""
         ))
-
         factors.append(HealthFactor(
             name: "CPU Load",
-            explanation: "Share of processor capacity in use, across all cores. Brief spikes are normal. A number that stays high usually means something is running that you did not ask for.",
+            explanation: "Current use across all cores. The health score changes only after high CPU use persists for a minute. Rendering, builds and games can cause expected high load.",
             icon: "cpu.fill",
-            reading: "\(Int(cpuLoad * 100))%",
-            score: ramp(cpuLoad, bad: 0.90, good: 0.30, inverted: true),
+            reading: "\(Int(cpuLoad * 100))%" + (assessment.warmingUp ? " · observing" : ""),
+            score: assessment.sustainedCPU ? ramp(assessment.cpuAverage, bad: 1, good: 0.5, inverted: true) : 1,
             weight: 10,
-            advice: cpuLoad > 0.8 ? "CPU use is high. Check the top process." : nil,
-            fix: cpuLoad > 0.8
-                ? "Something is pinning the CPU. Check the top process in the menu bar and quit it if you do not need it."
-                : "Quit background apps that are still working when you are not using them."
+            advice: assessment.sustainedCPU ? "CPU use has stayed high for a minute." : nil,
+            fix: assessment.sustainedCPU ? "CPU use has stayed high for a minute. Check the top process; let it finish if you expect it to be busy." : ""
         ))
 
         let smart = smartStatus()
@@ -159,7 +140,7 @@ enum HealthMonitor {
             icon: "checkmark.shield.fill",
             reading: smart.label,
             score: smart.ok ? 1 : 0,
-            weight: 10,
+            weight: smart.label == "Verified" || !smart.ok ? 10 : 0,
             advice: smart.ok ? nil : "The drive is reporting problems. Back up now.",
             fix: smart.ok ? "" : "The drive is reporting problems. Back up now — this is hardware, and cleaning will not fix it."
         ))
@@ -170,10 +151,10 @@ enum HealthMonitor {
                 explanation: "Programs set to launch when you log in. Each one adds to how long booting takes and keeps running afterwards, whether or not you use it.",
                 icon: "power",
                 reading: "\(backgroundItems) running at login",
-                score: ramp(Double(backgroundItems), bad: 25, good: 5, inverted: true),
-                weight: 5,
+                score: 1,
+                weight: 0,
                 advice: backgroundItems > 12 ? "Trim these in Performance to speed up boot." : nil,
-                fix: "Trim login items in Performance so fewer things start with your Mac."
+                fix: ""
             ))
         }
 
@@ -200,16 +181,23 @@ enum HealthMonitor {
         return Int64(usage.xsu_used)
     }
 
-    private nonisolated(unsafe) static var cachedSmart: (ok: Bool, label: String)?
+    @MainActor private static var readingSmart = false
+    @MainActor private static var cachedSmart: (ok: Bool, label: String)?
 
     /// SMART tells you whether the drive itself is failing, which no amount of cleaning fixes.
     /// Reading it spawns `diskutil`, and the answer cannot change while the app is running,
     /// so it is read once and reused — health refreshes every couple of seconds.
+    @MainActor
     static func smartStatus() -> (ok: Bool, label: String) {
         if let cachedSmart { return cachedSmart }
-        let result = readSmartStatus()
-        cachedSmart = result
-        return result
+        if !readingSmart {
+            readingSmart = true
+            Task {
+                cachedSmart = await Task.detached(priority: .utility) { readSmartStatus() }.value
+                readingSmart = false
+            }
+        }
+        return (true, "Checking…")
     }
 
     private static func readSmartStatus() -> (ok: Bool, label: String) {

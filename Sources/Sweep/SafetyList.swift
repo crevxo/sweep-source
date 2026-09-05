@@ -10,7 +10,7 @@ enum SafetyList {
 
     /// Folders that must never be removed as a whole, even though junk may live beneath them.
     private static var structuralRoots: Set<String> {
-        let home = FileUtils.home.path(percentEncoded: false)
+        let home = FileUtils.home.standardizedFileURL.resolvingSymlinksInPath().path
         let names = ["", "Desktop", "Documents", "Downloads", "Library", "Movies", "Music",
                      "Pictures", "Public", "Applications", "Developer"]
         return Set(names.map { name in
@@ -44,13 +44,17 @@ enum SafetyList {
 
     /// Extra paths the user has chosen to protect.
     static var userProtectedPaths: [String] {
-        get { UserDefaults.standard.stringArray(forKey: userListKey) ?? [] }
+        get {
+            (UserDefaults.standard.stringArray(forKey: userListKey) ?? []).map {
+                URL(fileURLWithPath: $0).standardizedFileURL.resolvingSymlinksInPath().path
+            }
+        }
         set { UserDefaults.standard.set(newValue, forKey: userListKey) }
     }
 
     static func addUserProtectedPath(_ url: URL) {
         var list = userProtectedPaths
-        let path = url.path(percentEncoded: false)
+        let path = url.standardizedFileURL.resolvingSymlinksInPath().path
         guard !list.contains(path) else { return }
         list.append(path)
         userProtectedPaths = list
@@ -62,11 +66,11 @@ enum SafetyList {
 
     /// Why this path is off limits, or nil when it is fine to remove.
     static func protectionReason(for url: URL) -> String? {
-        let path = url.path(percentEncoded: false)
-        let home = FileUtils.home.path(percentEncoded: false)
+        let path = url.standardizedFileURL.resolvingSymlinksInPath().path
+        let home = FileUtils.home.standardizedFileURL.resolvingSymlinksInPath().path
 
         // Nothing outside the user's own home is ever Sweep's business.
-        guard path.hasPrefix(home) else {
+        guard path == home || path.hasPrefix(home + "/") else {
             return "outside your home folder"
         }
 
@@ -80,12 +84,14 @@ enum SafetyList {
             return "password manager data"
         }
 
-        for entry in protectedFragments where trimmed.contains(entry.fragment) {
+        for entry in protectedFragments where trimmed.contains(entry.fragment)
+            || (home + entry.fragment).hasPrefix(trimmed + "/") {
             return entry.reason
         }
 
         for protectedPath in userProtectedPaths
-        where trimmed == protectedPath || trimmed.hasPrefix(protectedPath + "/") {
+        where trimmed == protectedPath || trimmed.hasPrefix(protectedPath + "/")
+            || protectedPath.hasPrefix(trimmed + "/") {
             return "on your protected list"
         }
 
@@ -102,9 +108,9 @@ enum SafetyList {
     /// deleted as folders, but their contents are exactly what a large-file or duplicate scan
     /// needs to see — treating "undeletable" as "unreadable" made those scans find nothing.
     static func blocksTraversal(_ url: URL) -> Bool {
-        let path = url.path(percentEncoded: false)
-        let home = FileUtils.home.path(percentEncoded: false)
-        guard path.hasPrefix(home) else { return true }
+        let path = url.standardizedFileURL.resolvingSymlinksInPath().path
+        let home = FileUtils.home.standardizedFileURL.resolvingSymlinksInPath().path
+        guard path == home || path.hasPrefix(home + "/") else { return true }
 
         let trimmed = path.hasSuffix("/") ? String(path.dropLast()) : path
 
@@ -117,6 +123,53 @@ enum SafetyList {
         return userProtectedPaths.contains {
             trimmed == $0 || trimmed.hasPrefix($0 + "/")
         }
+    }
+
+    /// App bundles outside the home folder are removable only through the uninstaller.
+    static func canUninstall(_ url: URL) -> Bool {
+        let normalized = url.standardizedFileURL
+        guard normalized.pathExtension == "app",
+              (try? normalized.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink != true,
+              let bundle = Bundle(url: normalized),
+              let id = bundle.bundleIdentifier, !id.hasPrefix("com.apple."),
+              id != Bundle.main.bundleIdentifier, id != "com.santiago.sweep" else { return false }
+        let parent = normalized.deletingLastPathComponent().resolvingSymlinksInPath().path
+        if parent == "/Applications" || parent == "/Applications/Utilities" {
+            let path = normalized.path.lowercased()
+            return !protectedVendors.contains(where: { path.contains($0) })
+                && !userProtectedPaths.contains { protected in
+                    normalized.path == protected || normalized.path.hasPrefix(protected + "/")
+                        || protected.hasPrefix(normalized.path + "/")
+                }
+        }
+        return !isProtected(normalized)
+    }
+
+    /// A removable parent must not carry protected descendants along with it.
+    /// This disk walk runs only in the cleanup worker, never while drawing a row.
+    static func removalProtectionReason(for url: URL, appBundle: Bool = false) -> String? {
+        if appBundle {
+            guard canUninstall(url) else { return "This app is protected." }
+        } else if let reason = protectionReason(for: url) { return reason }
+        guard let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]) else {
+            return "Could not inspect this item."
+        }
+        if values.isSymbolicLink == true || values.isDirectory != true { return nil }
+        var unreadable = false
+        guard let walker = FileManager.default.enumerator(
+            at: url, includingPropertiesForKeys: [.isSymbolicLinkKey], options: [],
+            errorHandler: { _, _ in unreadable = true; return false }
+        ) else { return "Could not inspect this folder." }
+        for case let child as URL in walker {
+            if (try? child.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true { continue }
+            // System app bundles have been validated separately; still honor explicit exclusions.
+            if appBundle && !child.path.hasPrefix(FileUtils.home.path + "/") {
+                if userProtectedPaths.contains(where: { child.path == $0 || child.path.hasPrefix($0 + "/") }) {
+                    return "Contains a protected item."
+                }
+            } else if let reason = protectionReason(for: child) { return reason }
+        }
+        return unreadable ? "Could not inspect everything in this folder." : nil
     }
 
     /// Convenience for scanners: drop anything protected before it is ever offered.

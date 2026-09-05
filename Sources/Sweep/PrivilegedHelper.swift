@@ -85,11 +85,11 @@ enum PrivilegedHelper {
 
     /// System-level files belonging to these apps. Bundle identifiers only — the script
     /// builds the paths itself, so root is never handed anything path-shaped.
-    static func appTraces(bundleIDs: [String]) async throws -> [AppTrace] {
+    static func appTraces(bundleIDs: [String], keepingSettings: Bool = false) async throws -> [AppTrace] {
         let ids = bundleIDs.filter(isPlausibleIdentifier)
         guard !ids.isEmpty else { return [] }
 
-        let output = try await run("app-traces", arguments: ids)
+        let output = try await run(keepingSettings ? "app-traces-keep-settings" : "app-traces", arguments: ids)
         return output.split(whereSeparator: \.isNewline).compactMap { line in
             let parts = line.split(separator: "|", maxSplits: 1)
             guard parts.count == 2, let kb = Int64(parts[0]) else { return nil }
@@ -97,10 +97,10 @@ enum PrivilegedHelper {
         }
     }
 
-    static func cleanAppTraces(bundleIDs: [String]) async throws {
+    static func cleanAppTraces(bundleIDs: [String], keepingSettings: Bool = false) async throws -> [CleanupEntry] {
         let ids = bundleIDs.filter(isPlausibleIdentifier)
-        guard !ids.isEmpty else { return }
-        _ = try await run("app-clean", arguments: ids)
+        guard !ids.isEmpty else { return [] }
+        return parseRemovalLog(try await run(keepingSettings ? "app-clean-keep-settings" : "app-clean", arguments: ids))
     }
 
     /// Mirrors the script's own check so a malformed identifier is dropped here rather than
@@ -112,10 +112,31 @@ enum PrivilegedHelper {
             && id.allSatisfy { $0.isLetter || $0.isNumber || $0 == "." || $0 == "_" || $0 == "-" }
     }
 
-    static func clean(keys: [String]) async throws {
+    static func clean(keys: [String]) async throws -> [CleanupEntry] {
         let categories = keys.compactMap { categoryForKey[$0] }
-        guard !categories.isEmpty else { return }
-        _ = try await run("clean", arguments: categories)
+        guard !categories.isEmpty else { return [] }
+        return parseRemovalLog(try await run("clean", arguments: categories))
+    }
+
+    static func parseRemovalLog(_ output: String) -> [CleanupEntry] {
+        var entries: [CleanupEntry] = output.split(whereSeparator: \.isNewline).compactMap { line in
+            let pair = line.split(separator: "=", maxSplits: 1)
+            guard pair.count == 2, pair[0] == "removed" || pair[0] == "failed" else { return nil }
+            let fields = pair[1].split(separator: "|", maxSplits: 1)
+            guard fields.count == 2, let kb = Int64(fields[0]), kb >= 0, kb <= Int64.max / 1024,
+                  let data = Data(base64Encoded: String(fields[1])),
+                  let path = String(data: data, encoding: .utf8), path.hasPrefix("/") else { return nil }
+            let removed = pair[0] == "removed"
+            return CleanupEntry(originalPath: path, bytes: removed ? kb * 1024 : 0,
+                status: removed ? .erased : .failed,
+                message: removed ? nil : "The system helper could not remove this item. Later items may not have been attempted.")
+        }
+        if let status = output.split(whereSeparator: \.isNewline).last(where: { $0.hasPrefix("sweep-status=") }),
+           status != "sweep-status=0", !entries.contains(where: { $0.status == .failed }) {
+            entries.append(CleanupEntry(originalPath: "/Library", status: .failed,
+                message: "The system operation stopped before completing. Only confirmed removals are counted."))
+        }
+        return entries
     }
 
     // MARK: - Running as root
@@ -136,12 +157,13 @@ enum PrivilegedHelper {
         // Every word is either our own bundle path or one of a fixed set of literals —
         // never anything the user typed — and each is single-quoted for the shell.
         let words = ([script.path, operation] + arguments)
-            .map { "'\($0)'" }
+            .map { "'" + $0.replacingOccurrences(of: "'", with: "'\\''") + "'" }
             .joined(separator: " ")
-        process.arguments = [
-            "-e",
-            "do shell script \"\(words)\" with administrator privileges"
-        ]
+        // Keep partial removal logs even if the script exits with an error.
+        let command = words + "; sweep_status=$?; printf '\\nsweep-status=%s\\n' \"$sweep_status\""
+        let escaped = command.replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+        process.arguments = ["-e", "do shell script \"\(escaped)\" with administrator privileges"]
 
         let out = Pipe()
         let err = Pipe()
@@ -174,6 +196,11 @@ enum PrivilegedHelper {
             }
             throw Failure.failed(message.trimmingCharacters(in: .whitespacesAndNewlines))
         }
-        return String(decoding: data, as: UTF8.self)
+        let output = String(decoding: data, as: UTF8.self)
+        if let statusLine = output.split(whereSeparator: \.isNewline).last(where: { $0.hasPrefix("sweep-status=") }),
+           statusLine != "sweep-status=0", operation != "clean", !operation.hasPrefix("app-clean") {
+            throw Failure.failed("The system operation did not complete.")
+        }
+        return output
     }
 }

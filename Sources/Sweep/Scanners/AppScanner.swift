@@ -12,7 +12,7 @@ enum AppScanner {
     ]
 
     static func scan(progress: @escaping ProgressReport) async -> [AppEntry] {
-        await Task.detached(priority: .userInitiated) { collect(progress: progress) }.value
+        await ScanWork.run { collect(progress: progress) }
     }
 
     private static func collect(progress: @escaping ProgressReport) -> [AppEntry] {
@@ -33,10 +33,13 @@ enum AppScanner {
             var summary: String?
             var lastUsed: Date?
             var leftovers: [URL]
+            var sharedFiles: [URL] = []
         }
 
+        let looseChildren = Self.looseChildren()
         var pending: [Pending] = []
         for (index, bundle) in bundles.enumerated() {
+            if ScanWork.isCancelled { return [] }
             let name = bundle.deletingPathExtension().lastPathComponent
             progress(name, Double(index) / Double(max(1, bundles.count)))
 
@@ -50,8 +53,19 @@ enum AppScanner {
                     ?? (info?["CFBundleVersion"] as? String),
                 summary: appSummary(for: bundle, info: info, name: name),
                 lastUsed: lastUsedDate(for: bundle),
-                leftovers: supportFiles(name: name, bundleID: bundleID)
+                leftovers: supportFiles(name: name, bundleID: bundleID, looseChildren: looseChildren)
             ))
+        }
+
+        let claims = pending.map { $0.leftovers.map(PathIndex.canonical) }
+        for index in pending.indices {
+            if ScanWork.isCancelled { return [] }
+            let otherPaths = claims.indices.filter { $0 != index }.flatMap { claims[$0] }
+            let others = PathIndex(canonicalPaths: otherPaths)
+            pending[index].sharedFiles = zip(pending[index].leftovers, claims[index])
+                .filter { others.overlaps(canonicalPath: $0.1) }.map { $0.0 }
+            pending[index].leftovers = zip(pending[index].leftovers, claims[index])
+                .filter { !others.overlaps(canonicalPath: $0.1) }.map { $0.0 }
         }
 
         // Flatten every path that needs measuring into one list, size them all together,
@@ -81,8 +95,11 @@ enum AppScanner {
                 size: bundleSize,
                 lastUsed: item.lastUsed
             )
+            entry.sharedFiles = item.sharedFiles
             entry.leftovers = item.leftovers
             entry.leftoverSize = slice.dropFirst().reduce(0, +)
+            entry.settingsSize = zip(item.leftovers, slice.dropFirst())
+                .filter { keepForReinstall($0.0) }.reduce(0) { $0 + $1.1 }
             entries.append(entry)
         }
 
@@ -95,7 +112,7 @@ enum AppScanner {
     /// Two sources: Homebrew's curated per-app list where it has one, plus the naming
     /// conventions below for everything else. The curated list catches the paths guessing
     /// misses — cookies, shared file lists, helper caches under different names.
-    static func supportFiles(name: String, bundleID: String?) -> [URL] {
+    static func supportFiles(name: String, bundleID: String?, looseChildren: [URL]? = nil) -> [URL] {
         var found: [URL] = CaskCatalog.leftovers(forAppNamed: name + ".app")
         var keys: [String] = [name]
         if let bundleID { keys.append(bundleID) }
@@ -126,6 +143,35 @@ enum AppScanner {
 
         // Several folders name things with a team-ID prefix, a suffix, or the app's name
         // rather than a bare bundle ID, so those are matched loosely rather than exactly.
+        for child in looseChildren ?? Self.looseChildren() {
+            let component = child.lastPathComponent.lowercased()
+            let matches = keys.contains { raw in
+                let key = raw.lowercased()
+                return key.count > 3 && (component == key
+                    || component.hasPrefix(key + ".")
+                    || component.hasPrefix(key + "-")
+                    || component.contains("." + key + "."))
+            }
+            if matches { found.append(child) }
+        }
+
+        return uniqueSupportPaths(found)
+    }
+
+    /// Curated and inferred paths can name the same folder, or a child already covered by it.
+    static func uniqueSupportPaths(_ urls: [URL]) -> [URL] {
+        let candidates = urls.map { ($0.standardizedFileURL, PathIndex.canonical($0)) }
+            .sorted { $0.1.count < $1.1.count }
+        var kept: [(URL, String)] = []
+        for candidate in candidates {
+            if !kept.contains(where: { candidate.1 == $0.1 || candidate.1.hasPrefix($0.1 + "/") }) {
+                kept.append(candidate)
+            }
+        }
+        return kept.map { $0.0 }
+    }
+
+    private static func looseChildren() -> [URL] {
         let looseFolders = [
             "Library/Group Containers",
             "Library/LaunchAgents",
@@ -134,39 +180,27 @@ enum AppScanner {
             "Library/Application Support/CrashReporter",
             "Library/Caches/com.apple.helpd/Generated"
         ]
-        for folder in looseFolders {
-            let dir = h.appending(path: folder)
-            guard FileUtils.exists(dir) else { continue }
-            for child in FileUtils.children(of: dir) {
-                let component = child.lastPathComponent
-                let matches = keys.contains { key in
-                    key.count > 3 && component.localizedCaseInsensitiveContains(key)
-                }
-                if matches { found.append(child) }
-            }
-        }
-
-        // De-duplicate while keeping order.
-        var seen = Set<String>()
-        return found.filter { seen.insert($0.path).inserted }
+        return looseFolders.flatMap { FileUtils.children(of: h.appending(path: $0)) }
     }
 
-    /// Asks an app to quit and gives it a moment, so it is not still writing files while
-    /// they are being removed. Falls back to a forced exit only if it ignores the request.
-    static func quitIfRunning(_ bundleURL: URL) {
+    static func keepForReinstall(_ url: URL) -> Bool {
+        let path = url.path
+        return !path.contains("/Caches/") && !path.contains("/Logs/")
+            && !path.contains("/CrashReporter/") && !path.contains("/LaunchAgents/")
+    }
+
+    /// Let the app handle unsaved work. A refusal or timeout leaves it installed.
+    @MainActor
+    static func quitIfRunning(_ bundleURL: URL) async -> Bool {
         let running = NSWorkspace.shared.runningApplications.filter {
             $0.bundleURL?.standardizedFileURL == bundleURL.standardizedFileURL
         }
-        guard !running.isEmpty else { return }
-
         running.forEach { $0.terminate() }
-
         let deadline = Date().addingTimeInterval(5)
         while Date() < deadline, running.contains(where: { !$0.isTerminated }) {
-            Thread.sleep(forTimeInterval: 0.2)
+            try? await Task.sleep(for: .milliseconds(100))
         }
-        running.filter { !$0.isTerminated }.forEach { $0.forceTerminate() }
-        Thread.sleep(forTimeInterval: 0.3)
+        return running.allSatisfy(\.isTerminated)
     }
 
     private static func plist(at url: URL) -> [String: Any]? {

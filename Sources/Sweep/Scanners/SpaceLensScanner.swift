@@ -7,6 +7,7 @@ enum SpaceLensScanner {
     private static let budget: TimeInterval = 45
 
     static func scan(_ directory: URL, progress: @escaping ProgressReport) async -> [SpaceNode] {
+        guard !Task.isCancelled else { return [] }
         let children = FileUtils.children(of: directory)
         let deadline = Date().addingTimeInterval(budget)
         var nodes: [SpaceNode] = []
@@ -14,7 +15,9 @@ enum SpaceLensScanner {
 
         await withTaskGroup(of: SpaceNode?.self) { group in
             for child in children {
+                if Task.isCancelled { break }
                 group.addTask {
+                    guard !Task.isCancelled else { return nil }
                     let isDir = (try? child.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory ?? false
                     let size = FileUtils.size(of: child, deadline: deadline)
                     guard size > 0 else { return nil }

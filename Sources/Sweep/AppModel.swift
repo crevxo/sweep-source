@@ -18,6 +18,7 @@ final class AppModel {
     let stats = SystemStats()
     let permissions = Permissions()
     let updater = UpdateChecker()
+    let storage = StorageOverview()
 
     /// Shown once, the first time Sweep is opened.
     var showingPermissions: Bool = !UserDefaults.standard.bool(forKey: "sweep.onboarded")
@@ -77,9 +78,11 @@ final class AppModel {
     /// Free Up used to quit the biggest app outright, without ever saying which one it was
     /// about to close. It now names the app and waits for an answer.
     func reviewBiggestMemoryUser() {
-        memory.refresh()
-        guard let worst = memory.hogs.first else { return }
-        MemoryAlertPanel.shared.show(hog: worst, manual: true)
+        Task {
+            await memory.refreshNow()
+            guard let worst = memory.hogs.first else { return }
+            MemoryAlertPanel.shared.show(hog: worst, manual: true)
+        }
     }
 
     // Results, one set per kind of scan.
@@ -137,29 +140,38 @@ final class AppModel {
     }
 
     func cleanSystemJunk() {
-        let expected = systemJunkTotal
+        guard !isCleaning, scanningSection == nil, restoringEntry == nil else { return }
+        isCleaning = true
+        cleanupProgress = CleanupProgress(name: "Removing system files")
         let freeBefore = freeSpace
         // Finding 2: only the ticked categories are passed through, so the script cannot
         // remove something the user was never shown.
         let categories = Array(systemJunkSelected)
         systemJunkStatus = .working
         Task {
+            defer { isCleaning = false }
             do {
-                try await PrivilegedHelper.clean(keys: categories)
+                let entries = try await PrivilegedHelper.clean(keys: categories)
+                var result = CleanupWorker.Result()
+                result.entries = entries
+                result.bytes = entries.filter { $0.status == .erased }.reduce(0) { $0 + $1.bytes }
+                result.removed = entries.filter { $0.status == .erased }.count
+                result.failures = entries.filter { $0.status == .failed }.map { $0.name }
+                cleanupFailures = result.failures
                 systemJunk = []
                 systemJunkSelected = []
                 systemJunkStatus = .done
                 refreshDiskNumbers()
                 Sound.cleanComplete()
                 invalidateOtherSections()
-                activity.add(bytes: expected, items: 0, kind: "System Junk")
+                activity.add(result, kind: "System Junk")
                 completion = CleanupSummary(
-                    freed: expected,
-                    itemCount: 0,
+                    freed: result.bytes,
+                    itemCount: result.removed,
                     freeBefore: freeBefore,
                     freeAfter: freeSpace,
                     verb: "Cleaned up",
-                    detail: "System-level caches and logs, removed with your permission.",
+                    detail: result.failures.isEmpty ? "System cleanup finished. The total includes confirmed file removals; snapshot space is not estimated." : "Some system files could not be removed. See details below.",
                     pendingInTrash: 0
                 )
             } catch PrivilegedHelper.Failure.cancelled {
@@ -182,18 +194,33 @@ final class AppModel {
     /// Trash deletion can take minutes when it contains many small files. Keep it off the
     /// main actor and expose one shared state so every button stays responsive and disabled.
     var isEmptyingTrash = false
+    var isCleaning = false
+    var cleanupFailures: [String] = []
+    var cleanupProgress = CleanupProgress()
+    var cleanupStop: ScanWork.Cancellation?
+    var cleanupStopRequested = false
+    var keepAppSettings = false
+    var restoringEntry: UUID?
+    var restoreMessage: String?
+    var remainingAppFiles: [ScanGroup] = []
+    private var scanTask: Task<Void, Never>?
 
     var hasFullDiskAccess: Bool = FileUtils.hasFullDiskAccess()
 
+    private var healthTrend = HealthTrend()
+    var healthAssessment = HealthAssessment()
     var health: HealthReport = HealthReport(factors: [])
 
     func refreshHealth() {
         freeSpace = FileUtils.freeSpace()
+        let assessment = healthTrend.record(cpu: stats.cpuLoad, memory: stats.memoryPressure, swap: HealthMonitor.swapUsed())
+        healthAssessment = assessment
         health = HealthMonitor.report(
             freeSpace: freeSpace,
             totalSpace: totalSpace,
             memoryPressure: stats.memoryPressure,
             cpuLoad: stats.cpuLoad,
+            assessment: assessment,
             backgroundItems: state(.performance) == .done
                 ? performanceGroups.reduce(0) { $0 + $1.items.count }
                 : nil
@@ -232,7 +259,7 @@ final class AppModel {
 
     /// Switching tools, from anywhere. Ignored while a scan is in flight.
     func select(_ s: Section) {
-        guard scanningSection == nil else { return }
+        guard scanningSection == nil, !isCleaning else { return }
         section = s
     }
 
@@ -265,7 +292,7 @@ final class AppModel {
         case .spaceLens:
             return spaceNodes.filter(\.selected).reduce(0) { $0 + $1.size }
         case .applications:
-            return apps.filter { selectedApps.contains($0.id) }.reduce(0) { $0 + $1.totalSize }
+            return apps.filter { selectedApps.contains($0.id) }.reduce(0) { $0 + $1.totalSize - (keepAppSettings ? $1.settingsSize : 0) }
         default:
             return currentGroups.reduce(0) { $0 + $1.selectedTotal }
         }
@@ -317,7 +344,7 @@ final class AppModel {
 
     func scan() {
         let target = section
-        guard target != .activity else { return }
+        guard target != .activity, !isCleaning else { return }
         // One at a time. A second scan started elsewhere would fight this one for the disk.
         guard scanningSection == nil || scanningSection == target else { return }
         let generation = UUID()
@@ -326,12 +353,17 @@ final class AppModel {
         Sound.scanStart()
         states[target] = .scanning(ScanTick(label: "Getting started", fraction: 0))
 
-        Task {
+        let previous = scanTask
+        previous?.cancel()
+        let directory = spacePath.last ?? FileUtils.home
+        scanTask = Task {
+            await previous?.value
+            guard !Task.isCancelled, scanGeneration[target] == generation else { return }
             // Smart Care runs three scans back to back, so each one owns a slice of the bar.
             func report(_ start: Double = 0, _ span: Double = 1) -> ProgressReport {
                 { [weak self] label, fraction in
                     Task { @MainActor in
-                        guard let self, case .scanning = self.state(target) else { return }
+                        guard let self, self.scanGeneration[target] == generation, case .scanning = self.state(target) else { return }
                         let overall = fraction < 0 ? -1 : start + fraction * span
                         self.states[target] = .scanning(ScanTick(label: label, fraction: overall))
                     }
@@ -340,18 +372,34 @@ final class AppModel {
 
             switch target {
             case .cleanup:
-                junkGroups = await JunkScanner.scan(progress: report(0.0, 0.7))
-                junkGroups += await OrphanScanner.scan(progress: report(0.7, 0.3))
+                let found1 = await JunkScanner.scan(progress: report(0.0, 0.7))
+                guard !Task.isCancelled, scanGeneration[target] == generation else { return }
+                junkGroups = found1
+                let found2 = await OrphanScanner.scan(progress: report(0.7, 0.3))
+                guard !Task.isCancelled, scanGeneration[target] == generation else { return }
+                junkGroups += found2
 
             case .smartCare:
                 // One pass over everything. Each scanner owns a slice of the progress bar,
                 // sized roughly by how long it actually takes.
-                junkGroups = await JunkScanner.scan(progress: report(0.00, 0.18))
-                junkGroups += await OrphanScanner.scan(progress: report(0.18, 0.10))
-                performanceGroups = await PerformanceScanner.scan(progress: report(0.28, 0.06))
-                apps = await AppScanner.scan(progress: report(0.34, 0.18))
-                duplicateGroups = await DuplicateScanner.scan(progress: report(0.52, 0.26))
-                clutterGroups = await ClutterScanner.scan(progress: report(0.78, 0.22))
+                let found3 = await JunkScanner.scan(progress: report(0.00, 0.18))
+                guard !Task.isCancelled, scanGeneration[target] == generation else { return }
+                junkGroups = found3
+                let found4 = await OrphanScanner.scan(progress: report(0.18, 0.10))
+                guard !Task.isCancelled, scanGeneration[target] == generation else { return }
+                junkGroups += found4
+                let found5 = await PerformanceScanner.scan(progress: report(0.28, 0.06))
+                guard !Task.isCancelled, scanGeneration[target] == generation else { return }
+                performanceGroups = found5
+                let found6 = await AppScanner.scan(progress: report(0.34, 0.18))
+                guard !Task.isCancelled, scanGeneration[target] == generation else { return }
+                apps = found6
+                let found7 = await DuplicateScanner.scan(progress: report(0.52, 0.26))
+                guard !Task.isCancelled, scanGeneration[target] == generation else { return }
+                duplicateGroups = found7
+                let found8 = await ClutterScanner.scan(progress: report(0.78, 0.22))
+                guard !Task.isCancelled, scanGeneration[target] == generation else { return }
+                clutterGroups = found8
 
                 // Junk first because it is what people act on. Duplicates and startup items
                 // arrive unticked here: in a combined scan the Clean button has a much wider
@@ -371,19 +419,29 @@ final class AppModel {
                 states[.largeFiles] = .done
 
             case .applications:
-                apps = await AppScanner.scan(progress: report())
+                let found9 = await AppScanner.scan(progress: report())
+                guard !Task.isCancelled, scanGeneration[target] == generation else { return }
+                apps = found9
 
             case .largeFiles:
-                clutterGroups = await ClutterScanner.scan(progress: report())
+                let found10 = await ClutterScanner.scan(progress: report())
+                guard !Task.isCancelled, scanGeneration[target] == generation else { return }
+                clutterGroups = found10
 
             case .duplicates:
-                duplicateGroups = await DuplicateScanner.scan(progress: report())
+                let found11 = await DuplicateScanner.scan(progress: report())
+                guard !Task.isCancelled, scanGeneration[target] == generation else { return }
+                duplicateGroups = found11
 
             case .performance:
-                performanceGroups = await PerformanceScanner.scan(progress: report())
+                let found12 = await PerformanceScanner.scan(progress: report())
+                guard !Task.isCancelled, scanGeneration[target] == generation else { return }
+                performanceGroups = found12
 
             case .spaceLens:
-                spaceNodes = await SpaceLensScanner.scan(spacePath.last ?? FileUtils.home, progress: report())
+                let found13 = await SpaceLensScanner.scan(directory, progress: report())
+                guard !Task.isCancelled, scanGeneration[target] == generation else { return }
+                spaceNodes = found13
 
             case .activity:
                 break
@@ -400,6 +458,8 @@ final class AppModel {
     /// Returns to the selected tool's opening screen. Results stay cached so Back is instant,
     /// but a scan still in flight is invalidated and cannot pop the results view back open.
     func returnToSectionHome() {
+        guard !isCleaning else { return }
+        scanTask?.cancel()
         scanGeneration[section] = UUID()
         states[section] = .idle
         completion = nil
@@ -411,15 +471,30 @@ final class AppModel {
     }
 
     func rescanCurrentSection() {
+        guard !isCleaning else { return }
+        scanTask?.cancel()
         scanGeneration[section] = UUID()
         states[section] = .idle
         selectedApps.removeAll()
         scan()
     }
 
+    func openStorage(_ entry: StorageOverview.Entry) {
+        guard !isCleaning, scanningSection == nil else { return }
+        if entry.id == .applications {
+            section = .applications
+        } else {
+            section = .spaceLens
+            spacePath = [entry.folder]
+            spaceNodes = []
+        }
+        scan()
+    }
+
     // MARK: - Space Lens navigation
 
     func descend(into node: SpaceNode) {
+        guard !isCleaning else { return }
         guard node.isDirectory else { return }
         spacePath.append(node.url)
         spaceNodes = []
@@ -427,6 +502,7 @@ final class AppModel {
     }
 
     func ascend(to index: Int) {
+        guard !isCleaning else { return }
         guard index < spacePath.count - 1 else { return }
         spacePath = Array(spacePath.prefix(index + 1))
         spaceNodes = []
@@ -467,137 +543,117 @@ final class AppModel {
 
     // MARK: - Cleaning
 
-    /// Everything goes to the Trash except the Trash itself, so mistakes stay recoverable.
-    /// Removes a single path the way the user has asked for: to the Trash by default, or
-    /// permanently when they have opted in. Items already in the Trash are always erased,
-    /// since there is nowhere further for them to go.
-    private func remove(_ url: URL, alreadyInTrash: Bool) -> Bool {
-        (alreadyInTrash || deletePermanently)
-            ? FileUtils.deleteOutright(url)
-            : FileUtils.moveToTrash(url)
-    }
-
-    func clean() {
-        var freed: Int64 = 0
-        var removed = 0
-        var blocked = 0
-        var trashed: Int64 = 0
+    func clean(includingSystemFiles: Bool = false) {
+        guard !isCleaning, !isEmptyingTrash, scanningSection == nil else { return }
+        isCleaning = true
+        cleanupFailures = []
+        cleanupProgress = CleanupProgress()
+        cleanupStopRequested = false
+        let stop = ScanWork.Cancellation()
+        cleanupStop = stop
+        remainingAppFiles = []
+        let target = section
         let freeBefore = freeSpace
-        var verb = "Cleaned up"
-        var detail = ""
-
-        if section == .spaceLens {
-            for node in spaceNodes where node.selected {
-                guard !SafetyList.isProtected(node.url) else { blocked += 1; continue }
-                // The displayed size may have been cut short by the scan's 45 second budget,
-                // so measure properly now that the user has committed to removing it.
-                let size = FileUtils.size(of: node.url)
-                if remove(node.url, alreadyInTrash: false) {
-                    freed += size
-                    if !deletePermanently { trashed += size }
-                    removed += 1
-                }
+        let kind = activityKind
+        let request = CleanupWorker.Request(
+            groups: target == .applications || target == .spaceLens ? [] : currentGroups,
+            nodes: target == .spaceLens ? spaceNodes : [],
+            apps: target == .applications ? apps : [],
+            selectedApps: selectedApps,
+            permanent: deletePermanently,
+            keepSettings: keepAppSettings,
+            stop: stop,
+            progress: { [weak self] tick in Task { @MainActor in
+                guard let self, self.cleanupStop === stop else { return }
+                self.cleanupProgress = tick
+            } }
+        )
+        let pendingScan = scanTask
+        pendingScan?.cancel()
+        Task {
+            await pendingScan?.value
+            var work = request
+            for app in work.apps where work.selectedApps.contains(app.id) && SafetyList.canUninstall(app.url) {
+                if stop.isCancelled { break }
+                cleanupProgress.name = "Waiting for " + app.name + " to quit"
+                if !(await AppScanner.quitIfRunning(app.url)) { work.refusedApps.insert(app.id) }
             }
-            spaceNodes.removeAll(where: \.selected)
-            detail = "\(removed) item\(removed == 1 ? "" : "s") from \(spacePath.last?.lastPathComponent ?? "this folder")."
-        } else if section == .applications {
-            verb = "Uninstalled"
-            var leftoverCount = 0
-            for app in apps where selectedApps.contains(app.id) {
-                guard !SafetyList.isProtected(app.url) else { blocked += 1; continue }
-
-                // A running app rewrites its preferences and caches as it exits, so removing
-                // its files first just means they reappear moments later.
-                AppScanner.quitIfRunning(app.url)
-
-                var ok = remove(app.url, alreadyInTrash: false)
-                for leftover in app.leftovers where !SafetyList.isProtected(leftover) {
-                    if remove(leftover, alreadyInTrash: false) { leftoverCount += 1; ok = true }
-                }
-                if ok {
-                    freed += app.totalSize
-                    if !deletePermanently { trashed += app.totalSize }
-                    removed += 1
-                }
+            let input = work
+            var result = await Task.detached(priority: .userInitiated) {
+                CleanupWorker.run(input)
+            }.value
+            switch target {
+            case .applications:
+                apps = result.apps
+                selectedApps = selectedApps.intersection(Set(apps.map(\.id)))
+                remainingAppFiles = result.groups
+            case .spaceLens: spaceNodes = result.nodes
+            default: currentGroups = result.groups
             }
-            detail = leftoverCount > 0
-                ? "\(removed) app\(removed == 1 ? "" : "s") and \(leftoverCount) leftover file\(leftoverCount == 1 ? "" : "s") they had scattered around your Library."
-                : "\(removed) app\(removed == 1 ? "" : "s") removed."
-            apps.removeAll { selectedApps.contains($0.id) }
-            selectedApps.removeAll()
-        } else {
-            var groups = currentGroups
-            for gi in groups.indices {
-                var survivors: [ScanItem] = []
-                for item in groups[gi].items {
-                    guard item.selected else { survivors.append(item); continue }
-
-                    // Login items are registrations, not files. Their marker URL is not a real
-                    // path, so it must be handled before the safety check treats it as one.
-                    if item.url.path.hasPrefix("/loginitem/") {
-                        PerformanceScanner.removeLoginItem(named: item.name)
-                        removed += 1
-                        continue
-                    }
-
-                    // Checked again here on purpose: a rule added later must not be able
-                    // to route around the safety list by skipping the scan-time filter.
-                    if SafetyList.isProtected(item.url) {
-                        survivors.append(item)
-                        blocked += 1
-                        continue
-                    }
-
-                    if item.url.path.contains("/LaunchAgents/") {
-                        PerformanceScanner.unloadAgent(at: item.url)
-                    }
-
-                    // A row can stand for several paths. Measure each one as it goes rather
-                    // than crediting the row's total, or a path skipped by the safety list
-                    // still gets counted as space recovered.
-                    var actuallyFreed: Int64 = 0
-                    var anyRemoved = false
-
-                    for target in [item.url] + item.extraURLs {
-                        guard !SafetyList.isProtected(target) else { blocked += 1; continue }
-                        let size = FileUtils.size(of: target, deadline: Date().addingTimeInterval(3))
-                        let gone = remove(target, alreadyInTrash: item.permanentDelete)
-                        if gone {
-                            actuallyFreed += size
-                            anyRemoved = true
+            cleanupFailures = result.failures
+            var extra: Int64 = 0
+            if includingSystemFiles && !stop.isCancelled && !result.uninstalledIDs.isEmpty {
+                cleanupStop = nil
+                cleanupProgress = CleanupProgress(name: "Removing system files")
+                do {
+                    let traces = try await PrivilegedHelper.appTraces(bundleIDs: result.uninstalledIDs, keepingSettings: request.keepSettings)
+                    if !traces.isEmpty {
+                        let entries = try await PrivilegedHelper.cleanAppTraces(bundleIDs: result.uninstalledIDs, keepingSettings: request.keepSettings)
+                        extra = entries.filter { $0.status == .erased }.reduce(0) { $0 + $1.bytes }
+                        result.entries += entries
+                        let reported = Set(entries.map(\.originalPath))
+                        result.entries += traces.filter { !reported.contains($0.path) }.map {
+                            CleanupEntry(originalPath: $0.path, status: .skipped, message: "The helper did not confirm removal.")
+                        }
+                        if entries.contains(where: { $0.status == .failed }) || traces.contains(where: { !reported.contains($0.path) }) {
+                            cleanupFailures.append("Some system files could not be removed.")
                         }
                     }
-
-                    if anyRemoved {
-                        freed += actuallyFreed
-                        removed += 1
-                        if !item.permanentDelete && !deletePermanently { trashed += actuallyFreed }
-                    } else {
-                        survivors.append(item)
-                    }
+                } catch PrivilegedHelper.Failure.cancelled {
+                    cleanupFailures.append("System files were left in place because the password prompt was cancelled.")
+                } catch {
+                    cleanupFailures.append("System files could not be removed: " + String(describing: error))
                 }
-                groups[gi].items = survivors
             }
-            groups.removeAll { $0.items.isEmpty }
-            currentGroups = groups
-            detail = "\(removed) item\(removed == 1 ? "" : "s") your Mac was keeping for no good reason."
-                + (blocked > 0 ? " \(blocked) protected item\(blocked == 1 ? " was" : "s were") left alone." : "")
+            refreshDiskNumbers()
+            result.bytes += extra
+            activity.add(result, kind: kind)
+            if result.removed > 0 { Sound.cleanComplete() }
+            invalidateOtherSections(except: target)
+            completion = CleanupSummary(
+                freed: result.bytes, itemCount: result.removed,
+                freeBefore: freeBefore, freeAfter: freeSpace,
+                verb: target == .applications ? "Uninstalled" : "Cleaned up",
+                detail: (result.stopped ? "Stopped. " : "") + "\(result.removed) item(s) removed."
+                    + (cleanupFailures.isEmpty ? "" : " Some items were left in place. See details below."),
+                pendingInTrash: result.trashed
+            )
+            isCleaning = false
+            cleanupStop = nil
         }
+    }
 
-        refreshDiskNumbers()
-        activity.add(bytes: freed, items: removed, kind: activityKind)
-        if removed > 0 { Sound.cleanComplete() }
-        invalidateOtherSections()
+    var canStopCleanup: Bool { cleanupStop != nil }
 
-        completion = CleanupSummary(
-            freed: freed,
-            itemCount: removed,
-            freeBefore: freeBefore,
-            freeAfter: freeSpace,
-            verb: verb,
-            detail: detail,
-            pendingInTrash: trashed
-        )
+    func stopCleanup() {
+        cleanupStopRequested = true
+        cleanupStop?.cancel()
+    }
+
+    func restore(_ entry: CleanupEntry) {
+        guard restoringEntry == nil, !isCleaning, !isEmptyingTrash else { return }
+        restoringEntry = entry.id
+        restoreMessage = nil
+        Task {
+            do {
+                try await Task.detached(priority: .userInitiated) { try entry.restore() }.value
+                activity.markRestored(entry.id)
+                restoreMessage = "\(entry.name) was restored."
+                invalidateOtherSections()
+                refreshDiskNumbers()
+            } catch { restoreMessage = error.localizedDescription }
+            restoringEntry = nil
+        }
     }
 
     /// Which bucket this clean counts toward in My Activity.
@@ -629,68 +685,29 @@ final class AppModel {
     /// password, so they are a deliberate second choice rather than something that happens
     /// silently on every uninstall.
     func uninstallApps(includingSystemFiles: Bool) {
-        let identifiers = apps
-            .filter { selectedApps.contains($0.id) }
-            .compactMap(\.bundleID)
-            .filter(PrivilegedHelper.isPlausibleIdentifier)
-
-        clean()
-
-        guard includingSystemFiles, !identifiers.isEmpty else { return }
-        Task {
-            do {
-                let traces = try await PrivilegedHelper.appTraces(bundleIDs: identifiers)
-                guard !traces.isEmpty else { return }
-                try await PrivilegedHelper.cleanAppTraces(bundleIDs: identifiers)
-
-                let extra = traces.reduce(0) { $0 + $1.bytes }
-                refreshDiskNumbers()
-                if var summary = completion {
-                    summary.freed += extra
-                    summary.detail += " Also removed \(traces.count) system-level file\(traces.count == 1 ? "" : "s")."
-                    summary.freeAfter = freeSpace
-                    completion = summary
-                }
-                activity.add(bytes: extra, items: traces.count, kind: "Applications")
-            } catch {
-                // Cancelling the password box is a normal outcome; the app-level uninstall
-                // already succeeded, so there is nothing to undo or report.
-            }
-        }
+        clean(includingSystemFiles: includingSystemFiles)
     }
 
     /// Space Lens uses the same complete-uninstall pipeline instead of treating an app bundle
     /// like an ordinary folder. This avoids leaving preferences, caches and helpers behind.
     func openUninstaller(for appURL: URL) {
+        guard !isCleaning, scanningSection == nil else { return }
         section = .applications
         completion = nil
-
-        if let match = apps.first(where: {
-            $0.url.standardizedFileURL == appURL.standardizedFileURL
-        }) {
+        if let match = apps.first(where: { $0.url.standardizedFileURL == appURL.standardizedFileURL }) {
             selectedApps = [match.id]
             states[.applications] = .done
             return
         }
-
-        states[.applications] = .scanning(ScanTick(label: "Finding app files", fraction: 0))
-        let generation = UUID()
-        scanGeneration[.applications] = generation
+        scan()
+        let generation = scanGeneration[.applications]
+        let pending = scanTask
         Task {
-            let found = await AppScanner.scan { [weak self] label, fraction in
-                Task { @MainActor in
-                    guard let self, self.scanGeneration[.applications] == generation else { return }
-                    self.states[.applications] = .scanning(ScanTick(label: label, fraction: fraction))
-                }
-            }
-            guard scanGeneration[.applications] == generation else { return }
-            apps = found
-            if let match = apps.first(where: {
-                $0.url.standardizedFileURL == appURL.standardizedFileURL
-            }) {
+            await pending?.value
+            guard scanGeneration[.applications] == generation, state(.applications) == .done else { return }
+            if let match = apps.first(where: { $0.url.standardizedFileURL == appURL.standardizedFileURL }) {
                 selectedApps = [match.id]
             }
-            states[.applications] = .done
         }
     }
 
@@ -715,6 +732,7 @@ final class AppModel {
     /// to find that out. The section that just cleaned keeps its own results, since it has
     /// already removed what it took.
     private func invalidateOtherSections(except kept: Section? = nil) {
+        storage.updated = nil
         let survivor = kept ?? section
         for target in Section.scanSections where target != survivor {
             // Bump the generation so a scan still running cannot land stale results later.
@@ -737,29 +755,50 @@ final class AppModel {
 
     /// Used by the finish screen so the reclaimed space becomes real.
     func emptyTrash() {
-        guard !isEmptyingTrash else { return }
+        guard !isEmptyingTrash, !isCleaning, restoringEntry == nil else { return }
         isEmptyingTrash = true
-
+        isCleaning = true
+        cleanupStopRequested = false
+        cleanupFailures = []
+        let stop = ScanWork.Cancellation()
+        cleanupStop = stop
+        cleanupProgress = CleanupProgress(name: "Reading the Trash")
+        let before = freeSpace
         Task {
+            let progress: @Sendable (CleanupProgress) -> Void = { [weak self] tick in
+                Task { @MainActor in
+                    guard let self, self.cleanupStop === stop else { return }
+                    self.cleanupProgress = tick
+                }
+            }
             let result = await Task.detached(priority: .userInitiated) {
-                let freed = FileUtils.emptyTrash()
                 let trash = FileUtils.home.appending(path: ".Trash")
-                let remaining = FileUtils.size(of: trash)
-                return (freed: freed, remaining: remaining)
+                let children: [URL]
+                do {
+                    children = try FileManager.default.contentsOfDirectory(at: trash, includingPropertiesForKeys: nil)
+                } catch {
+                    var failed = CleanupWorker.Result()
+                    failed.failures = ["Could not read the Trash: " + error.localizedDescription]
+                    failed.entries = [CleanupEntry(originalPath: trash.path, status: .failed, message: error.localizedDescription)]
+                    return failed
+                }
+                let items = children.map { ScanItem(name: $0.lastPathComponent, url: $0,
+                    size: 0, selected: true, permanentDelete: true) }
+                return CleanupWorker.run(.init(groups: [ScanGroup(name: "Trash", icon: "trash", items: items)],
+                    permanent: true, stop: stop, progress: progress))
             }.value
-
+            activity.add(result, kind: "Trash")
+            cleanupFailures = result.failures
             isEmptyingTrash = false
+            isCleaning = false
+            cleanupStop = nil
             refreshDiskNumbers()
-            if result.freed > 0 { Sound.removed() }
+            if result.removed > 0 { Sound.removed() }
             invalidateOtherSections()
-            if var summary = completion {
-                summary.pendingInTrash = result.remaining
-                summary.freeAfter = freeSpace
-                completion = summary
-            }
-            if result.freed > 0 {
-                activity.add(bytes: result.freed, items: 0, kind: "System Junk")
-            }
+            completion = CleanupSummary(freed: result.bytes, itemCount: result.removed, freeBefore: before,
+                freeAfter: freeSpace, verb: "Emptied Trash",
+                detail: (result.stopped ? "Stopped. " : "") + "\(result.removed) item(s) permanently removed."
+                    + (result.failures.isEmpty ? "" : " Some items could not be removed."))
         }
     }
 

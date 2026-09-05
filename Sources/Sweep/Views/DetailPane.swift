@@ -402,15 +402,20 @@ struct CompletionView: View {
             }
             .scaleEffect(landed ? 1 : 0.85)
 
-            Text(formatBytes(summary.freed))
+            Text(formatBytes(max(0, summary.freed - summary.pendingInTrash)))
                 .font(.system(size: 64, weight: .bold))
                 .foregroundStyle(.white)
                 .padding(.top, 28)
 
-            Text(summary.pendingInTrash > 0 ? "moved to the Trash" : "freed up")
+            Text("freed now")
                 .font(.system(size: 17))
                 .foregroundStyle(.white.opacity(0.72))
                 .padding(.top, 2)
+
+            if summary.pendingInTrash > 0 {
+                Text("\(formatBytes(summary.pendingInTrash)) moved to Trash — space is freed when emptied")
+                    .font(.system(size: 12)).foregroundStyle(.white.opacity(0.6))
+            }
 
             Text(summary.detail)
                 .font(.system(size: 14))
@@ -418,6 +423,28 @@ struct CompletionView: View {
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 440)
                 .padding(.top, 16)
+
+            if !model.cleanupFailures.isEmpty {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(Array(model.cleanupFailures.enumerated()), id: \.offset) { _, message in
+                            Text(message).font(.system(size: 12)).foregroundStyle(.orange)
+                        }
+                        ForEach(model.remainingAppFiles) { group in
+                            ForEach(group.items) { item in
+                                Button(FileUtils.displayPath(item.url)) {
+                                    NSWorkspace.shared.activateFileViewerSelecting([item.url])
+                                }
+                                .buttonStyle(.plain)
+                                .font(.system(size: 12))
+                            }
+                        }
+                    }
+                    .textSelection(.enabled)
+                }
+                .frame(maxWidth: 480, maxHeight: 100)
+                .padding(.top, 12)
+            }
 
             if summary.pendingInTrash > 0 {
                 // Moving to the Trash does not give the space back yet — saying otherwise

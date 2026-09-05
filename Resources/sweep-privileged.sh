@@ -54,13 +54,26 @@ sum_kb() {
     echo "$total"
 }
 
+# Report only completed removals; encode paths so punctuation cannot corrupt the log.
+remove_logged() {
+    logged_path="$1"
+    logged_kb=$(kb_of "$logged_path")
+    logged_encoded=$(printf '%s' "$logged_path" | /usr/bin/base64 | tr -d '\n')
+    if rm -rf -- "$logged_path"; then
+        printf 'removed=%s|%s\n' "$logged_kb" "$logged_encoded"
+    else
+        printf 'failed=0|%s\n' "$logged_encoded"
+        return 1
+    fi
+}
+
 # Every system location keyed by bundle identifier. Nothing here is user-supplied.
 app_trace_paths() {
     id="$1"
-    echo "/Library/Application Support/$id"
+    if [ "${keep_settings:-0}" -eq 0 ]; then echo "/Library/Application Support/$id"; fi
     echo "/Library/Caches/$id"
     echo "/Library/Logs/$id"
-    echo "/Library/Preferences/$id.plist"
+    if [ "${keep_settings:-0}" -eq 0 ]; then echo "/Library/Preferences/$id.plist"; fi
     echo "/Library/LaunchAgents/$id.plist"
     echo "/Library/LaunchDaemons/$id.plist"
     echo "/Library/PrivilegedHelperTools/$id"
@@ -115,34 +128,44 @@ case "${1:-}" in
             case "$category" in
                 caches)
                     children "$SYS_CACHES" | while IFS= read -r item; do
-                        [ -n "$item" ] && rm -rf -- "$item" 2>/dev/null || true
+                        [ -n "$item" ] || continue
+                        remove_logged "$item" || exit 1
                     done
                     ;;
                 logs)
                     children "$SYS_LOGS" | while IFS= read -r item; do
-                        [ -n "$item" ] && rm -rf -- "$item" 2>/dev/null || true
+                        [ -n "$item" ] || continue
+                        remove_logged "$item" || exit 1
                     done
                     ;;
                 rotated)
                     rotated_logs | while IFS= read -r item; do
-                        [ -n "$item" ] && rm -f -- "$item" 2>/dev/null || true
+                        [ -n "$item" ] || continue
+                        remove_logged "$item" || exit 1
                     done
                     ;;
                 versions)
                     # Version history for documents. Removing it costs the ability to revert
                     # a file to an older draft; the documents themselves are untouched.
-                    [ -d "$DOC_VERSIONS" ] && rm -rf -- "$DOC_VERSIONS"/* 2>/dev/null || true
+                    if [ -d "$DOC_VERSIONS" ]; then
+                        children "$DOC_VERSIONS" | while IFS= read -r item; do
+                            [ -n "$item" ] || continue
+                            remove_logged "$item" || exit 1
+                        done
+                    fi
                     ;;
                 snapshots)
                     # Thinning asks macOS to reclaim space rather than deleting blindly.
-                    tmutil thinlocalsnapshots / 21474836480 4 >/dev/null 2>&1 || true
+                    tmutil thinlocalsnapshots / 21474836480 4 >/dev/null
                     ;;
             esac
         done
         echo "done"
         exit 0
         ;;
-    app-traces)
+    app-traces|app-traces-keep-settings)
+        keep_settings=0
+        [ "$1" != "app-traces-keep-settings" ] || keep_settings=1
         shift
         [ "$#" -gt 0 ] || { echo "app-traces needs at least one bundle identifier" >&2; exit 64; }
         for id in "$@"; do
@@ -150,12 +173,14 @@ case "${1:-}" in
         done
         for id in "$@"; do
             app_trace_paths "$id" | while IFS= read -r path; do
-                [ -e "$path" ] && echo "$(kb_of "$path")|$path"
+                if [ -e "$path" ]; then echo "$(kb_of "$path")|$path"; fi
             done
         done
         exit 0
         ;;
-    app-clean)
+    app-clean|app-clean-keep-settings)
+        keep_settings=0
+        [ "$1" != "app-clean-keep-settings" ] || keep_settings=1
         shift
         [ "$#" -gt 0 ] || { echo "app-clean needs at least one bundle identifier" >&2; exit 64; }
         for id in "$@"; do
@@ -163,7 +188,7 @@ case "${1:-}" in
         done
         for id in "$@"; do
             app_trace_paths "$id" | while IFS= read -r path; do
-                [ -e "$path" ] && rm -rf -- "$path" 2>/dev/null || true
+                if [ -e "$path" ]; then remove_logged "$path" || exit 1; fi
             done
         done
         echo "done"

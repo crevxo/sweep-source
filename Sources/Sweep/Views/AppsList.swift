@@ -14,6 +14,12 @@ struct AppsList: View {
 
     var body: some View {
         VStack(spacing: 12) {
+            @Bindable var model = model
+            Toggle("Keep settings and personal app data for reinstalling", isOn: $model.keepAppSettings)
+                .toggleStyle(.checkbox).font(.system(size: 12.5)).foregroundStyle(.white.opacity(0.85))
+                .padding(.horizontal, 30)
+            Text("Shared files are always kept. Expand an app to review exactly what stays and what goes.")
+                .font(.system(size: 11)).foregroundStyle(.white.opacity(0.5)).padding(.horizontal, 30)
             HStack(spacing: 12) {
                 HStack(spacing: 7) {
                     Image(systemName: "magnifyingglass")
@@ -43,7 +49,7 @@ struct AppsList: View {
             .padding(.horizontal, 30)
 
             ScrollView {
-                VStack(spacing: 7) {
+                LazyVStack(spacing: 7) {
                     if visible.isEmpty {
                         EmptyResult(text: "No apps match that filter.")
                     }
@@ -188,12 +194,21 @@ private struct AppRow: View {
                 }
 
                 ForEach(app.leftovers, id: \.self) { url in
-                    Text(FileUtils.displayPath(url))
+                    VStack(alignment: .leading, spacing: 4) {
+                    Text((model.keepAppSettings && AppScanner.keepForReinstall(url) ? "KEEP · " : "REMOVE · ") + FileUtils.displayPath(url))
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(.white.opacity(0.6))
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .textSelection(.enabled)
+                    FileExplanationButton(url: url)
+                    }
+                }
+                if !app.sharedFiles.isEmpty {
+                    Text("SHARED FILES — KEPT").font(.system(size: 9, weight: .bold)).foregroundStyle(.white.opacity(0.5))
+                    ForEach(app.sharedFiles, id: \.self) { url in
+                        Text(FileUtils.displayPath(url)).font(.system(size: 11, design: .monospaced)).foregroundStyle(.white.opacity(0.6))
+                    }
                 }
             }
             .padding(.horizontal, 18)

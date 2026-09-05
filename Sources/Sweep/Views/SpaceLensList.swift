@@ -8,7 +8,7 @@ struct SpaceLensList: View {
             Breadcrumbs()
 
             ScrollView {
-                VStack(spacing: 7) {
+                LazyVStack(spacing: 7) {
                     if model.spaceNodes.isEmpty {
                         EmptyResult(text: "This folder is empty.")
                     }
@@ -48,7 +48,7 @@ private struct Breadcrumbs: View {
                 Button {
                     model.ascend(to: index)
                 } label: {
-                    Text(index == 0 ? "Home" : url.lastPathComponent)
+                    Text(url.standardizedFileURL == FileUtils.home.standardizedFileURL ? "Home" : url.lastPathComponent)
                         .font(.system(size: 12.5, weight: index == model.spacePath.count - 1 ? .semibold : .regular))
                         .foregroundStyle(.white.opacity(index == model.spacePath.count - 1 ? 1 : 0.6))
                 }
@@ -65,6 +65,7 @@ private struct SpaceRow: View {
     let node: SpaceNode
     let biggest: Int64
     @State private var hovering = false
+    @State private var explaining = false
     private var isApp: Bool { node.url.pathExtension.localizedCaseInsensitiveCompare("app") == .orderedSame }
 
     var body: some View {
@@ -126,6 +127,11 @@ private struct SpaceRow: View {
             }
             .buttonStyle(.plain)
             .help(isApp ? "Uninstall this app completely" : "")
+            Button { explaining = true } label: { Image(systemName: "questionmark.circle") }
+                .buttonStyle(.plain).foregroundStyle(.white.opacity(0.6))
+                .popover(isPresented: $explaining) {
+                    ExplanationPopover(explanation: FileExplainer.explain(node.url, permanent: model.deletePermanently))
+                }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 11)

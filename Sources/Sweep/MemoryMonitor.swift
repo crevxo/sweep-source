@@ -83,6 +83,7 @@ final class MemoryMonitor {
     var threshold: Int64 { Int64(min(max(thresholdGB, 1), 1024)) * 1024 * 1024 * 1024 }
 
     private var timer: Timer?
+    private var pendingRefresh: Task<Void, Never>?
     /// The first refresh happens while the app is still launching, when a panel cannot be shown.
     /// Treating it as a baseline avoids marking an app as warned for an alert nobody ever saw.
     private var hasBaseline = false
@@ -170,7 +171,25 @@ final class MemoryMonitor {
     }
 
     func refresh() {
-        hogs = Self.currentHogs()
+        guard pendingRefresh == nil else { return }
+        let visible = NSWorkspace.shared.runningApplications
+            .filter { $0.activationPolicy == .regular && !$0.isTerminated }
+            .map { MemoryHog(id: $0.processIdentifier, name: $0.localizedName ?? "Unknown",
+                bytes: 0, bundleURL: $0.bundleURL) }
+        pendingRefresh = Task {
+            let latest = await Task.detached(priority: .utility) { Self.currentHogs(visible) }.value
+            if hogs != latest { hogs = latest }
+            pendingRefresh = nil
+            considerWarning()
+        }
+    }
+
+    func refreshNow() async {
+        refresh()
+        await pendingRefresh?.value
+    }
+
+    private func considerWarning() {
 
         guard hasBaseline else { hasBaseline = true; return }
         guard enabled else { return }
@@ -195,24 +214,15 @@ final class MemoryMonitor {
 
     /// Memory per visible app, biggest first. Browsers and Electron apps spread themselves across
     /// dozens of helper processes, so an app is only measured honestly by summing its whole tree.
-    private static func currentHogs() -> [MemoryHog] {
+    private nonisolated static func currentHogs(_ visible: [MemoryHog]) -> [MemoryHog] {
         let table = processTable()
-        var results: [MemoryHog] = []
-
-        for app in NSWorkspace.shared.runningApplications
-        where app.activationPolicy == .regular && !app.isTerminated {
-            let bytes = subtreeMemory(of: app.processIdentifier, in: table)
-            guard bytes > 0 else { continue }
-            results.append(MemoryHog(
-                id: app.processIdentifier,
-                name: app.localizedName ?? "Unknown",
-                bytes: bytes,
-                bundleURL: app.bundleURL
-            ))
-        }
-
-        results.sort { $0.bytes > $1.bytes }
-        return results
+        return visible.compactMap { app in
+            let bytes = subtreeMemory(of: app.id, in: table)
+            guard bytes > 0 else { return nil }
+            var result = app
+            result.bytes = bytes
+            return result
+        }.sorted { $0.bytes > $1.bytes }
     }
 
     private struct ProcessTable {
@@ -221,7 +231,7 @@ final class MemoryMonitor {
     }
 
     /// One `ps` call for the whole process table beats one call per app.
-    private static func processTable() -> ProcessTable {
+    private nonisolated static func processTable() -> ProcessTable {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/ps")
         process.arguments = ["-Ao", "pid=,ppid=,rss="]
@@ -248,7 +258,7 @@ final class MemoryMonitor {
     }
 
     /// A process plus every descendant, guarding against the cycles a malformed table could imply.
-    private static func subtreeMemory(of root: pid_t, in table: ProcessTable) -> Int64 {
+    private nonisolated static func subtreeMemory(of root: pid_t, in table: ProcessTable) -> Int64 {
         var total: Int64 = 0
         var seen = Set<pid_t>()
         var stack = [root]

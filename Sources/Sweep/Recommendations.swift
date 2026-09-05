@@ -65,14 +65,14 @@ enum Recommendations {
             ))
         }
 
-        if model.stats.memoryPressure > 0.88, let hog = model.memory.hogs.first {
+        if model.healthAssessment.memoryStrained, let hog = model.memory.hogs.first {
             list.append(Recommendation(
-                title: "Memory is under pressure",
+                title: "Memory strain has persisted",
                 detail: "\(hog.name) alone is holding \(formatBytes(hog.bytes)).",
                 icon: "memorychip.fill",
                 tint: Color(hex: 0xFF7A3D),
-                actionLabel: "Quit \(hog.name)",
-                action: { $0.memory.quit(hog) }
+                actionLabel: "Review Apps",
+                action: { $0.reviewBiggestMemoryUser() }
             ))
         }
 

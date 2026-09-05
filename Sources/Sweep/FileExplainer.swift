@@ -13,7 +13,7 @@ enum FileExplainer {
 
         var label: String {
             switch self {
-            case .safe:     return "Safe to remove"
+            case .safe:     return "Usually disposable"
             case .rebuilds: return "Removable; the app rebuilds it"
             case .caution:  return "Check before removing"
             }
@@ -65,6 +65,7 @@ enum FileExplainer {
     /// Path fragment -> what that folder is for. Order matters: first match wins, so the
     /// more specific fragments come first.
     private static let categories: [(fragment: String, kind: Kind)] = [
+        ("/Library/Developer/Xcode/Archives", .archive),
         ("/Library/Developer/Xcode/DerivedData", .derivedData),
         ("/Library/Developer/Xcode/iOS DeviceSupport", .deviceSupport),
         ("/Library/Developer/CoreSimulator/Devices", .simulator),
@@ -94,18 +95,19 @@ enum FileExplainer {
         case cache, browserCache, packageCache, log, windowState, preferences
         case container, groupContainer, httpStorage, webKit, launchAgent
         case derivedData, deviceSupport, simulator, deviceBackup
-        case trashed, installer, partialDownload, userFile
+        case trashed, installer, partialDownload, userFile, application, archive, loginItem
     }
 
     // MARK: - Entry point
 
-    static func explain(_ url: URL, isOwnerInstalled: Bool? = nil) -> Explanation {
+    static func explain(_ url: URL, isOwnerInstalled: Bool? = nil, permanent: Bool = false) -> Explanation {
         let path = url.path(percentEncoded: false)
         let kind = classify(url: url, path: path)
         let app = owningApp(for: url, path: path)
 
-        let (summary, consequence, risk) = describe(kind: kind, app: app, isOwnerInstalled: isOwnerInstalled)
+        let (summary, effect, risk) = describe(kind: kind, app: app, isOwnerInstalled: isOwnerInstalled)
 
+        let consequence = effect + (kind == .loginItem || kind == .trashed ? "" : permanent ? " This will be erased permanently." : " Sweep moves it to the Trash so it can be restored until the Trash is emptied.")
         return Explanation(
             title: title(for: kind, app: app),
             summary: summary,
@@ -119,6 +121,8 @@ enum FileExplainer {
 
     private static func classify(url: URL, path: String) -> Kind {
         let ext = url.pathExtension.lowercased()
+        if path.hasPrefix("/loginitem/") { return .loginItem }
+        if ext == "app" { return .application }
         if JunkScanner.partialDownloadExtensions.contains(ext) { return .partialDownload }
         if ext == "dmg" || ext == "pkg" || ext == "iso" { return .installer }
 
@@ -177,6 +181,9 @@ enum FileExplainer {
         case .installer:            what = "installer"
         case .partialDownload:      what = "unfinished download"
         case .userFile:             what = "file"
+        case .application:          what = "application"
+        case .archive:              what = "saved release archive"
+        case .loginItem:            what = "login item"
         }
         guard let app else { return what.prefix(1).uppercased() + what.dropFirst() }
         return "\(app): \(what)"
@@ -193,8 +200,8 @@ enum FileExplainer {
         if isOwnerInstalled == false {
             return (
                 "\(owner) left this behind. The app itself is no longer installed on your Mac.",
-                "Nothing uses it. Keep it only if you plan to reinstall \(owner) and want its old settings back.",
-                .safe
+                "Sweep did not find its app. It may still hold settings or personal data; review it before removing.",
+                .caution
             )
         }
 
@@ -268,12 +275,18 @@ enum FileExplainer {
                     "The installed app is unaffected. You would need to download it again to reinstall.",
                     .safe)
         case .partialDownload:
-            return ("A download that stopped partway and was never finished.",
-                    "It is incomplete and cannot be resumed. Download the file again if you still want it.",
-                    .safe)
+            return ("An unfinished download. It may be paused, active or abandoned.",
+                    "Removing it discards the downloaded portion. Check the browser or download app first.",
+                    .caution)
+        case .application:
+            return ("An installed application.", "Uninstalling removes the app. Review its support files and the keep-settings option before continuing.", .caution)
+        case .archive:
+            return ("A saved Xcode release build with its debug symbols.", "You lose this archived build and its symbols. Rebuilding may not reproduce the same release.", .caution)
+        case .loginItem:
+            return ("A registration that opens an app when you log in.", "The registration is disabled. The app itself stays installed.", .caution)
         case .userFile:
             return ("A file in your home folder. This is your content, not something an app generated.",
-                    "It goes to the Trash. Only you know whether you still need it.",
+                    "Only you know whether you still need it.",
                     .caution)
         }
     }

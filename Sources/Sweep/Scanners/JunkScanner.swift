@@ -105,10 +105,16 @@ enum JunkScanner {
                     .childrenOf(h.appending(path: "Library/Developer/Xcode/DerivedData")),
                     .childrenOf(h.appending(path: "Library/Developer/Xcode/iOS DeviceSupport")),
                     .childrenOf(h.appending(path: "Library/Developer/Xcode/watchOS DeviceSupport")),
-                    .childrenOf(h.appending(path: "Library/Developer/CoreSimulator/Caches")),
-                    .single(h.appending(path: "Library/Developer/Xcode/Archives"))
+                    .childrenOf(h.appending(path: "Library/Developer/CoreSimulator/Caches"))
                 ],
                 onByDefault: true
+            ),
+            JunkRule(
+                name: "Xcode Archives",
+                icon: "archivebox.fill",
+                note: "Saved release builds and debug symbols. Review before removing.",
+                sources: [.childrenOf(h.appending(path: "Library/Developer/Xcode/Archives"))],
+                onByDefault: false
             ),
             JunkRule(
                 name: "Developer Caches",
@@ -159,9 +165,9 @@ enum JunkScanner {
             JunkRule(
                 name: "Broken Downloads",
                 icon: "exclamationmark.triangle.fill",
-                note: "Stopped partway. They can never resume.",
+                note: "Unfinished downloads untouched for a week. They may still be resumable.",
                 sources: [.partialDownloads(h.appending(path: "Downloads"))],
-                onByDefault: true
+                onByDefault: false
             ),
             JunkRule(
                 name: "Trash Bins",
@@ -226,7 +232,7 @@ enum JunkScanner {
 
     /// Runs every rule, reporting the group name as each one starts.
     static func scan(progress: @escaping ProgressReport) async -> [ScanGroup] {
-        await Task.detached(priority: .userInitiated) { runRules(progress: progress) }.value
+        await ScanWork.run { runRules(progress: progress) }
     }
 
     private static func runRules(progress: @escaping ProgressReport) -> [ScanGroup] {
@@ -234,6 +240,7 @@ enum JunkScanner {
 
         let all = rules
         for (index, rule) in all.enumerated() {
+            if ScanWork.isCancelled { return [] }
             progress(rule.name, Double(index) / Double(all.count))
             var items: [ScanItem] = []
             // No single rule may hold the scan up; whatever it has measured by then is used.
@@ -271,13 +278,15 @@ enum JunkScanner {
                 case .partialDownloads(let dir):
                     guard FileUtils.exists(dir) else { continue }
                     for child in SafetyList.filtered(FileUtils.children(of: dir, includeHidden: false)) {
-                        guard partialDownloadExtensions.contains(child.pathExtension.lowercased()) else { continue }
+                        guard partialDownloadExtensions.contains(child.pathExtension.lowercased()),
+                              let modified = FileUtils.lastModified(child),
+                              modified < Date().addingTimeInterval(-7 * 86_400) else { continue }
                         let size = FileUtils.size(of: child)
                         items.append(ScanItem(
                             name: child.lastPathComponent,
                             url: child,
                             size: size,
-                            detail: "Never finished downloading",
+                            detail: "Unfinished · unchanged for at least a week",
                             selected: rule.onByDefault
                         ))
                     }

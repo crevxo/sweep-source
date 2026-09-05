@@ -37,6 +37,9 @@ final class SystemStats {
     }
 
     private var timer: Timer?
+    private var samplingTrash = false
+    private var samplingPing = false
+    private var samplingTopProcess = false
     /// Pinging every two seconds would be rude and pointless; every tenth tick is plenty.
     private var tickCount = 0
     private var previousCPU: (idle: Double, total: Double)?
@@ -74,62 +77,80 @@ final class SystemStats {
 
     /// Walking the Trash is a disk crawl, so it runs off the main thread on the slow cadence.
     private func sampleTrash() {
-        Task.detached(priority: .utility) {
-            let size = FileUtils.size(of: FileUtils.home.appending(path: ".Trash"))
-            await MainActor.run { self.trashSize = size }
+        guard !samplingTrash else { return }
+        samplingTrash = true
+        Task {
+            let size = await Task.detached(priority: .utility) {
+                FileUtils.size(of: FileUtils.home.appending(path: ".Trash"))
+            }.value
+            if trashSize != size { trashSize = size }
+            samplingTrash = false
         }
     }
 
     /// One ping to Cloudflare's resolver, on a short timeout so a dead connection
     /// reports as offline quickly rather than stalling the sample.
     private func samplePing() {
-        Task.detached(priority: .utility) {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/sbin/ping")
-            process.arguments = ["-c", "1", "-W", "1500", "-t", "2", "1.1.1.1"]
-            let pipe = Pipe()
-            process.standardOutput = pipe
-            process.standardError = FileHandle.nullDevice
+        guard !samplingPing else { return }
+        samplingPing = true
+        Task {
+            defer { samplingPing = false }
+            let result = await Task.detached(priority: .utility) {
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: "/sbin/ping")
+                process.arguments = ["-c", "1", "-W", "1500", "-t", "2", "1.1.1.1"]
+                let pipe = Pipe()
+                process.standardOutput = pipe
+                process.standardError = FileHandle.nullDevice
 
-            guard (try? process.run()) != nil else { return }
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
+                guard (try? process.run()) != nil else { return Optional<Double>.none }
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                process.waitUntilExit()
 
-            let output = String(decoding: data, as: UTF8.self)
-            // Computed up front rather than mutated, so nothing is captured across the hop.
-            let result: Double? = {
-                guard process.terminationStatus == 0,
-                      let range = output.range(of: "time=") else { return nil }
-                return Double(output[range.upperBound...].prefix { $0.isNumber || $0 == "." })
-            }()
+                let output = String(decoding: data, as: UTF8.self)
+                // Computed up front rather than mutated, so nothing is captured across the hop.
+                let result: Double? = {
+                    guard process.terminationStatus == 0,
+                          let range = output.range(of: "time=") else { return nil }
+                    return Double(output[range.upperBound...].prefix { $0.isNumber || $0 == "." })
+                }()
 
-            await MainActor.run {
-                self.pingMs = result
-                self.pingChecked = true
-            }
+                return result
+            }.value
+            pingMs = result
+            pingChecked = true
         }
     }
 
     /// Whichever process is burning the most CPU right now, for context under the load figure.
     private func sampleTopProcess() {
+        guard !samplingTopProcess else { return }
+        samplingTopProcess = true
+        Task {
+            let name = await Task.detached(priority: .utility) { Self.readTopProcess() }.value
+            if let name, topProcessName != name { topProcessName = name }
+            samplingTopProcess = false
+        }
+    }
+
+    private nonisolated static func readTopProcess() -> String? {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/ps")
         process.arguments = ["-Aceo", "pcpu,comm", "-r"]
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
-        guard (try? process.run()) != nil else { return }
+        guard (try? process.run()) != nil else { return nil }
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
 
         let lines = String(decoding: data, as: UTF8.self).split(separator: "\n")
-        guard lines.count > 1 else { return }
+        guard lines.count > 1 else { return nil }
         let parts = lines[1].split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
         guard parts.count == 2, let percent = Double(parts[0]), percent >= 1 else {
-            topProcessName = ""
-            return
+            return ""
         }
-        topProcessName = "\(parts[1].trimmingCharacters(in: .whitespaces)) · \(Int(percent))%"
+        return "\(parts[1].trimmingCharacters(in: .whitespaces)) · \(Int(percent))%"
     }
 
     // MARK: - CPU
