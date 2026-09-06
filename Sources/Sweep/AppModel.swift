@@ -143,7 +143,6 @@ final class AppModel {
         guard !isCleaning, scanningSection == nil, restoringEntry == nil else { return }
         isCleaning = true
         cleanupProgress = CleanupProgress(name: "Removing system files")
-        let freeBefore = freeSpace
         // Finding 2: only the ticked categories are passed through, so the script cannot
         // remove something the user was never shown.
         let categories = Array(systemJunkSelected)
@@ -163,17 +162,15 @@ final class AppModel {
                 systemJunkStatus = .done
                 refreshDiskNumbers()
                 Sound.cleanComplete()
-                invalidateOtherSections()
+                // System Junk lives outside the user-level locations in Smart Care's
+                // results. Invalidating here used to erase `smartGroups` while leaving the
+                // scan marked done, so the user landed on an empty result and had to run the
+                // entire Smart Care scan again.
+                storage.updated = nil
                 activity.add(result, kind: "System Junk")
-                completion = CleanupSummary(
-                    freed: result.bytes,
-                    itemCount: result.removed,
-                    freeBefore: freeBefore,
-                    freeAfter: freeSpace,
-                    verb: "Cleaned up",
-                    detail: result.failures.isEmpty ? "System cleanup finished. The total includes confirmed file removals; snapshot space is not estimated." : "Some system files could not be removed. See details below.",
-                    pendingInTrash: 0
-                )
+                // Keep the existing results page visible. This is an action inside the
+                // System Junk card, not a separate full cleanup flow; the card's `.done`
+                // state supplies the success confirmation in place.
             } catch PrivilegedHelper.Failure.cancelled {
                 systemJunkStatus = .cancelled
             } catch {
