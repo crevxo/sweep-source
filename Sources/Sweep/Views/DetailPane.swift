@@ -151,8 +151,15 @@ struct HeroArt: View {
     /// The idle screen breathes; the scanning screen sits still inside its progress ring.
     var floats: Bool = true
 
+    /// A timeline animation redraws every frame for as long as it exists, whether or not
+    /// anyone is looking. Sweep lives in the menu bar with its window closed most of the
+    /// time, so the decorative motion stops whenever the app is not the active one — an
+    /// idle app has no business holding a core awake to bob a shape nobody can see.
+    @Environment(\.controlActiveState) private var activeState
+    private var isVisible: Bool { activeState != .inactive }
+
     var body: some View {
-        if floats {
+        if floats, isVisible {
             // The bob is derived from the clock rather than a repeatForever animation: SwiftUI
             // cancels repeating animations when another one touches the same view, so hovering
             // used to stop the float dead and it never started again.
@@ -264,6 +271,10 @@ struct ScanningView: View {
     let tick: ScanTick
     var heroShape: Namespace.ID
     @State private var spin = false
+    /// Same reasoning as HeroArt: a scan running behind another app should not be paying
+    /// for animation frames nobody is watching.
+    @Environment(\.controlActiveState) private var activeState
+    private var isVisible: Bool { activeState != .inactive }
 
     var body: some View {
         let accent = model.section.accent
@@ -294,7 +305,7 @@ struct ScanningView: View {
             // wrapped around a squircle fits neither shape well.
             // A slow pulse behind the artwork. Progress that only ticks forward every few
             // seconds reads as stalled; something always moving reads as working.
-            TimelineView(.animation) { context in
+            TimelineView(.animation(minimumInterval: nil, paused: !isVisible)) { context in
                 let phase = context.date.timeIntervalSinceReferenceDate
                 let breathe = (sin(phase * 0.85) + 1) / 2
 
@@ -334,7 +345,7 @@ struct ScanningView: View {
                                 .frame(width: max(6, geo.size.width * tick.fraction))
                                 .animation(.easeInOut(duration: 0.35), value: tick.fraction)
                         } else {
-                            TimelineView(.animation) { context in
+                            TimelineView(.animation(minimumInterval: nil, paused: !isVisible)) { context in
                                 let phase = context.date.timeIntervalSinceReferenceDate
                                 // Nothing to measure, so a segment sweeps back and forth.
                                 let travel = geo.size.width * 0.7

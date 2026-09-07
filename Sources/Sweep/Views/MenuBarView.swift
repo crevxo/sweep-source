@@ -51,17 +51,24 @@ struct MenuBarView: View {
         ScrollView(.vertical) {
             content
                 .padding(14)
-                // Measured rather than inferred: a ScrollView will happily take every point
-                // it is offered, so the panel needs to be told its content's real height.
+                // `fixedSize` is what makes the measurement below safe. Without it the
+                // content answers with whatever height the ScrollView offers, that answer
+                // sets the ScrollView's height, and the next pass measures against the new
+                // offer — a layout loop that never settles and pins a core at 100%. Pinned
+                // to its intrinsic height, the content gives the same answer every pass no
+                // matter what the frame underneath ends up being.
+                .fixedSize(horizontal: false, vertical: true)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
         }
         .scrollBounceBehavior(.basedOnSize)
-        .frame(width: 350, height: min(contentHeight, maxPanelHeight))
+        .frame(width: 350, height: min(max(contentHeight, 1), maxPanelHeight))
         .background(
             LinearGradient(colors: Section.activity.gradient,
                            startPoint: .topLeading, endPoint: .bottomTrailing)
         )
         .preferredColorScheme(.dark)
+        .onAppear { model.surfaceAppeared() }
+        .onDisappear { model.surfaceDisappeared() }
         .task { model.refreshDiskNumbers() }
     }
 

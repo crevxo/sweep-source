@@ -153,22 +153,50 @@ enum Sound {
 
     // MARK: - Playback
 
-    private static let engine = AVAudioEngine()
-    private static let player = AVAudioPlayerNode()
-    private static var started = false
+    /// Built when a sound is played and released once the last one has finished. Stopping the
+    /// engine is not enough on its own: AVAudioEngine keeps its audio unit — and that unit's
+    /// CoreAudio threads — alive for as long as the engine object exists, which for a static
+    /// engine means forever. Sweep plays a note every few minutes at most, so it holds no
+    /// audio graph at all in between.
+    private static var engine: AVAudioEngine?
+    private static var player: AVAudioPlayerNode?
+    /// Sounds still queued. The graph is only worth releasing once every one has played.
+    private static var inFlight = 0
+    private static var teardown: DispatchWorkItem?
+
+    /// A short grace period, so a burst of cues does not rebuild the graph between notes.
+    private static func scheduleTeardown() {
+        teardown?.cancel()
+        let work = DispatchWorkItem {
+            guard inFlight <= 0, let engine, let player else { return }
+            player.stop()
+            engine.stop()
+            engine.detach(player)
+            Self.player = nil
+            Self.engine = nil
+        }
+        teardown = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: work)
+    }
 
     private static func play(_ voices: [Voice]) {
         guard enabled else { return }
         guard let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2) else { return }
 
-        if !started {
-            engine.attach(player)
-            engine.connect(player, to: engine.mainMixerNode, format: format)
-            engine.mainMixerNode.outputVolume = 0.07
-            guard (try? engine.start()) != nil else { return }
-            player.play()
-            started = true
+        teardown?.cancel()
+
+        if engine == nil {
+            let newEngine = AVAudioEngine()
+            let newPlayer = AVAudioPlayerNode()
+            newEngine.attach(newPlayer)
+            newEngine.connect(newPlayer, to: newEngine.mainMixerNode, format: format)
+            newEngine.mainMixerNode.outputVolume = 0.07
+            guard (try? newEngine.start()) != nil else { return }
+            newPlayer.play()
+            engine = newEngine
+            player = newPlayer
         }
+        guard let player else { return }
 
         let samples = render(voices)
         guard !samples.isEmpty,
@@ -181,6 +209,15 @@ enum Sound {
             left[index] = samples[index]
             right[index] = samples[index] * 0.96
         }
-        player.scheduleBuffer(buffer, at: nil, options: [], completionHandler: nil)
+
+        // The whole buffer is one short cue, so "consumed" is close enough to "finished"
+        // that the grace period above covers the difference.
+        inFlight += 1
+        player.scheduleBuffer(buffer, at: nil, options: []) {
+            Task { @MainActor in
+                inFlight -= 1
+                if inFlight <= 0 { scheduleTeardown() }
+            }
+        }
     }
 }

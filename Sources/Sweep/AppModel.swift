@@ -28,6 +28,22 @@ final class AppModel {
         showingPermissions = false
     }
 
+    /// How many of Sweep's surfaces are on screen — the main window and the menu bar panel.
+    /// Live CPU, network, top-process and Trash readings exist to be looked at, and sampling
+    /// them spawns a process every couple of seconds, so nothing samples while nothing is
+    /// showing. Sweep should cost nothing to leave running.
+    private var visibleSurfaces = 0
+
+    func surfaceAppeared() {
+        visibleSurfaces += 1
+        if visibleSurfaces == 1 { stats.start() }
+    }
+
+    func surfaceDisappeared() {
+        visibleSurfaces = max(0, visibleSurfaces - 1)
+        if visibleSurfaces == 0 { stats.stop() }
+    }
+
     func reopenPermissions() {
         permissions.refresh()
         showingPermissions = true
@@ -42,7 +58,6 @@ final class AppModel {
         // Health depends on live CPU and memory, so sampling runs for the whole session
         // rather than only while a particular view happens to be on screen.
         stats.onSample = { [weak self] in self?.refreshHealth() }
-        stats.start()
         // Fire and forget: a failed update check must never be visible or delay launch.
         updater.checkInBackground()
     }
