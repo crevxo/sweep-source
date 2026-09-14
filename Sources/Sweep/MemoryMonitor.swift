@@ -170,6 +170,14 @@ final class MemoryMonitor {
         timer = nil
     }
 
+    /// Set by the model when a window or the menu bar panel is showing. The alert check runs
+    /// either way; the published list is only updated when there is something to show it on,
+    /// since publishing invalidates views that stay alive behind closed windows.
+    @ObservationIgnored var isForeground = false {
+        didSet { if isForeground, !oldValue { refresh() } }
+    }
+    @ObservationIgnored private var latestHogs: [MemoryHog] = []
+
     func refresh() {
         guard pendingRefresh == nil else { return }
         let visible = NSWorkspace.shared.runningApplications
@@ -178,7 +186,8 @@ final class MemoryMonitor {
                 bytes: 0, bundleURL: $0.bundleURL) }
         pendingRefresh = Task {
             let latest = await Task.detached(priority: .utility) { Self.currentHogs(visible) }.value
-            if hogs != latest { hogs = latest }
+            latestHogs = latest
+            if isForeground, hogs != latest { hogs = latest }
             pendingRefresh = nil
             considerWarning()
         }
@@ -195,7 +204,7 @@ final class MemoryMonitor {
         guard enabled else { return }
         // Warn about the biggest app that is over the line and not currently muted, rather
         // than giving up entirely just because the very biggest one is ignored.
-        guard let worst = hogs.first(where: { $0.bytes >= threshold && !isSnoozed($0.name) }) else { return }
+        guard let worst = latestHogs.first(where: { $0.bytes >= threshold && !isSnoozed($0.name) }) else { return }
         if let last = lastWarned[worst.id], Date().timeIntervalSince(last) < quietPeriod { return }
 
         lastWarned[worst.id] = Date()

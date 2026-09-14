@@ -42,17 +42,33 @@ final class SystemStats {
     private var samplingTopProcess = false
     /// Pinging every two seconds would be rude and pointless; every tenth tick is plenty.
     private var tickCount = 0
-    private var previousCPU: (idle: Double, total: Double)?
+    private var previousCPU: (idle: Double, total: Double, at: TimeInterval)?
     private var previousNet: (inBytes: UInt64, outBytes: UInt64, at: Date)?
+
+    /// Whether anything is on screen to show the readings. Health scoring needs an unbroken
+    /// minute of CPU and memory history, so those keep being read while Sweep is hidden, but
+    /// only those: they are a couple of kernel calls. Network, the top process, ping and the
+    /// Trash spawn processes or crawl the disk, and exist only to be looked at.
+    private(set) var isForeground = false
+
+    /// The latest CPU and memory readings, taken in either mode. Deliberately not observed:
+    /// publishing `cpuLoad` every few seconds while hidden invalidated the views reading it,
+    /// and those views stay alive with their windows closed, so each background tick re-ran
+    /// their whole layout for nothing on screen. Health scoring reads these directly; the
+    /// published values below are only updated while something is showing.
+    @ObservationIgnored private(set) var liveCPU: Double = 0
+    @ObservationIgnored private(set) var liveMemory: Double = 0
+    @ObservationIgnored private var liveMemoryUsed: Int64 = 0
+
+    /// Well inside HealthTrend's ten-second gap allowance, so the history never resets just
+    /// because the window is closed.
+    private static let backgroundInterval: TimeInterval = 5
+    private static let foregroundInterval: TimeInterval = 2
 
     func start() {
         stop()
         sample()
-        let t = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.sample() }
-        }
-        RunLoop.main.add(t, forMode: .common)
-        timer = t
+        schedule()
     }
 
     func stop() {
@@ -60,17 +76,48 @@ final class SystemStats {
         timer = nil
     }
 
+    func setForeground(_ foreground: Bool) {
+        guard foreground != isForeground else { return }
+        isForeground = foreground
+        guard timer != nil else { return }
+        // Fresh full readings the moment something opens, rather than up to five seconds of
+        // blanks; going back to the background just slows the clock.
+        if foreground {
+            // Network isn't read in the background, so the old counters would turn the first
+            // rate into an average over however long the window was closed.
+            previousNet = nil
+            sample()
+        }
+        schedule()
+    }
+
+    private func schedule() {
+        timer?.invalidate()
+        let interval = isForeground ? Self.foregroundInterval : Self.backgroundInterval
+        let t = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.sample() }
+        }
+        t.tolerance = interval * 0.2
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
     func sample() {
         sampleCPU()
         sampleMemory()
-        sampleNetwork()
-        sampleTopProcess()
 
-        if tickCount % 10 == 0 {
-            samplePing()
-            sampleTrash()
+        if isForeground {
+            if cpuLoad != liveCPU { cpuLoad = liveCPU }
+            if memoryPressure != liveMemory { memoryPressure = liveMemory }
+            if memoryUsed != liveMemoryUsed { memoryUsed = liveMemoryUsed }
+            sampleNetwork()
+            sampleTopProcess()
+            if tickCount % 10 == 0 {
+                samplePing()
+                sampleTrash()
+            }
+            tickCount += 1
         }
-        tickCount += 1
 
         onSample?()
     }
@@ -174,14 +221,19 @@ final class SystemStats {
         let total = user + system + idle + nice
 
         // Ticks are cumulative since boot, so only the delta between samples means anything.
+        // Two samples milliseconds apart (opening the panel fires one, and so does its disk
+        // refresh) span a tick or two, which reads as 0% or 100%. Those keep the last reading
+        // and leave the baseline alone so the next real interval is measured in full.
+        let now = ProcessInfo.processInfo.systemUptime
         if let previous = previousCPU {
+            guard now - previous.at >= 0.5 else { return }
             let idleDelta = idle - previous.idle
             let totalDelta = total - previous.total
             if totalDelta > 0 {
-                cpuLoad = max(0, min(1, 1 - idleDelta / totalDelta))
+                liveCPU = max(0, min(1, 1 - idleDelta / totalDelta))
             }
         }
-        previousCPU = (idle, total)
+        previousCPU = (idle, total, now)
     }
 
     // MARK: - Memory
@@ -201,8 +253,8 @@ final class SystemStats {
         let pageSize = Int64(vm_kernel_page_size)
         let used = (Int64(stats.active_count) + Int64(stats.wire_count)
                     + Int64(stats.compressor_page_count)) * pageSize
-        memoryUsed = used
-        memoryPressure = memoryTotal > 0 ? min(1, Double(used) / Double(memoryTotal)) : 0
+        liveMemoryUsed = used
+        liveMemory = memoryTotal > 0 ? min(1, Double(used) / Double(memoryTotal)) : 0
     }
 
     // MARK: - Network

@@ -164,19 +164,44 @@ enum Sound {
     private static var inFlight = 0
     private static var teardown: DispatchWorkItem?
 
+    private static var configurationObserver: NSObjectProtocol?
+    /// Bumped every time the graph is discarded. Stopping a player fires the completion
+    /// handlers of whatever it had queued, and those arrive after the counter was reset;
+    /// without this they would drive it below zero against the next engine's sounds.
+    private static var generation = 0
+
     /// A short grace period, so a burst of cues does not rebuild the graph between notes.
     private static func scheduleTeardown() {
         teardown?.cancel()
         let work = DispatchWorkItem {
-            guard inFlight <= 0, let engine, let player else { return }
-            player.stop()
-            engine.stop()
-            engine.detach(player)
-            Self.player = nil
-            Self.engine = nil
+            guard inFlight <= 0 else { return }
+            discardGraph()
         }
         teardown = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: work)
+    }
+
+    /// Releases the engine regardless of what is queued. Also used when macOS stops the
+    /// engine itself: an output device change (AirPods connecting, headphones going in)
+    /// stops and uninitializes it, and the buffers it was holding never report back. Waiting
+    /// for them would leave the counter stuck above zero, the dead engine kept forever, and
+    /// every later sound scheduled into it silently.
+    private static func discardGraph() {
+        teardown?.cancel()
+        teardown = nil
+        if let configurationObserver {
+            NotificationCenter.default.removeObserver(configurationObserver)
+        }
+        configurationObserver = nil
+        if let engine, let player {
+            player.stop()
+            engine.stop()
+            engine.detach(player)
+        }
+        player = nil
+        engine = nil
+        inFlight = 0
+        generation += 1
     }
 
     private static func play(_ voices: [Voice]) {
@@ -184,6 +209,9 @@ enum Sound {
         guard let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2) else { return }
 
         teardown?.cancel()
+
+        // Not merely "does an engine exist": one macOS stopped behind our back is useless.
+        if let engine, !engine.isRunning { discardGraph() }
 
         if engine == nil {
             let newEngine = AVAudioEngine()
@@ -195,6 +223,11 @@ enum Sound {
             newPlayer.play()
             engine = newEngine
             player = newPlayer
+            configurationObserver = NotificationCenter.default.addObserver(
+                forName: .AVAudioEngineConfigurationChange, object: newEngine, queue: .main
+            ) { _ in
+                MainActor.assumeIsolated { discardGraph() }
+            }
         }
         guard let player else { return }
 
@@ -213,8 +246,10 @@ enum Sound {
         // The whole buffer is one short cue, so "consumed" is close enough to "finished"
         // that the grace period above covers the difference.
         inFlight += 1
+        let owner = generation
         player.scheduleBuffer(buffer, at: nil, options: []) {
             Task { @MainActor in
+                guard owner == generation else { return }
                 inFlight -= 1
                 if inFlight <= 0 { scheduleTeardown() }
             }

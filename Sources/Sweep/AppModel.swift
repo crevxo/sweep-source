@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 import Observation
 
 @Observable
@@ -28,20 +29,52 @@ final class AppModel {
         showingPermissions = false
     }
 
-    /// How many of Sweep's surfaces are on screen — the main window and the menu bar panel.
-    /// Live CPU, network, top-process and Trash readings exist to be looked at, and sampling
-    /// them spawns a process every couple of seconds, so nothing samples while nothing is
-    /// showing. Sweep should cost nothing to leave running.
-    private var visibleSurfaces = 0
+    /// The heavy readings (network, top process, ping, Trash, free space) spawn processes or
+    /// go through CacheDelete, and exist only to be looked at, so they run only while one of
+    /// Sweep's windows is genuinely visible. CPU and memory keep ticking slowly regardless,
+    /// because health scoring judges them over an unbroken minute.
+    ///
+    /// "Visible" is read from the windows themselves rather than counted from view
+    /// appear/disappear calls: a window that exists but is hidden, minimized, fully covered,
+    /// or behind a locked screen still counts as appeared, and a missed disappear would leave
+    /// sampling at full rate forever. Occlusion state answers the question actually being
+    /// asked — can anyone see this.
+    private var windowObservers: [NSObjectProtocol] = []
 
-    func surfaceAppeared() {
-        visibleSurfaces += 1
-        if visibleSurfaces == 1 { stats.start() }
+    func surfaceAppeared() { scheduleForegroundCheck() }
+    func surfaceDisappeared() { scheduleForegroundCheck() }
+
+    private func observeWindowVisibility() {
+        let center = NotificationCenter.default
+        let names: [Notification.Name] = [
+            NSWindow.didChangeOcclusionStateNotification,
+            NSWindow.willCloseNotification,
+            NSWindow.didMiniaturizeNotification,
+            NSWindow.didDeminiaturizeNotification,
+            NSApplication.didHideNotification,
+            NSApplication.didUnhideNotification,
+        ]
+        windowObservers = names.map { name in
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.scheduleForegroundCheck() }
+            }
+        }
     }
 
-    func surfaceDisappeared() {
-        visibleSurfaces = max(0, visibleSurfaces - 1)
-        if visibleSurfaces == 0 { stats.stop() }
+    /// Deferred a turn of the run loop: a closing window is still visible while its
+    /// will-close notification is being delivered.
+    private func scheduleForegroundCheck() {
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated { self?.updateForeground() }
+        }
+    }
+
+    private func updateForeground() {
+        let showing = NSApp.windows.contains { window in
+            window.isVisible && window.occlusionState.contains(.visible)
+        }
+        stats.setForeground(showing)
+        memory.isForeground = showing
     }
 
     func reopenPermissions() {
@@ -55,9 +88,11 @@ final class AppModel {
         // window open, and the alert's Quit button was dead until that window had appeared.
         MemoryAlertPanel.shared.monitor = memory
         loadMachineName()
-        // Health depends on live CPU and memory, so sampling runs for the whole session
+        // Health depends on live CPU and memory, so a light sample runs for the whole session
         // rather than only while a particular view happens to be on screen.
         stats.onSample = { [weak self] in self?.refreshHealth() }
+        stats.start()
+        observeWindowVisibility()
         // Fire and forget: a failed update check must never be visible or delay launch.
         updater.checkInBackground()
     }
@@ -224,8 +259,31 @@ final class AppModel {
     var health: HealthReport = HealthReport(factors: [])
 
     func refreshHealth() {
-        freeSpace = FileUtils.freeSpace()
-        let assessment = healthTrend.record(cpu: stats.cpuLoad, memory: stats.memoryPressure, swap: HealthMonitor.swapUsed())
+        let assessment = healthTrend.record(cpu: stats.liveCPU, memory: stats.liveMemory, swap: HealthMonitor.swapUsed())
+
+        // Hidden, the only job is keeping the one-minute history unbroken. Rebuilding the
+        // report and republishing it would invalidate every observing view — which stay
+        // alive with their windows closed — and re-run their layout every few seconds for
+        // nothing on screen. The assessment is only republished when its verdict changes.
+        guard stats.isForeground else {
+            let quiet = HealthAssessment(sustainedCPU: assessment.sustainedCPU,
+                                         memoryStrained: assessment.memoryStrained,
+                                         cpuAverage: 0, warmingUp: assessment.warmingUp)
+            let shown = HealthAssessment(sustainedCPU: healthAssessment.sustainedCPU,
+                                         memoryStrained: healthAssessment.memoryStrained,
+                                         cpuAverage: 0, warmingUp: healthAssessment.warmingUp)
+            if quiet != shown { healthAssessment = assessment }
+            return
+        }
+
+        // Free space goes through CacheDelete and IOKit, which made it the most expensive
+        // thing in a two-second tick. It moves slowly; ten seconds is plenty, and anything
+        // that frees space refreshes it directly.
+        let now = ProcessInfo.processInfo.systemUptime
+        if now - lastFreeSpaceRead >= 10 {
+            freeSpace = FileUtils.freeSpace()
+            lastFreeSpaceRead = now
+        }
         healthAssessment = assessment
         health = HealthMonitor.report(
             freeSpace: freeSpace,
@@ -240,6 +298,7 @@ final class AppModel {
     }
 
     var freeSpace: Int64 = FileUtils.freeSpace()
+    @ObservationIgnored private var lastFreeSpaceRead: TimeInterval = 0
     var totalSpace: Int64 = FileUtils.totalSpace()
 
     // MARK: - State helpers
@@ -565,7 +624,9 @@ final class AppModel {
         cleanupStop = stop
         remainingAppFiles = []
         let target = section
-        let freeBefore = freeSpace
+        // Read fresh: the cached figure can be up to ten seconds old, which is enough to
+        // skew the before/after shown on the finish screen.
+        let freeBefore = FileUtils.freeSpace()
         let kind = activityKind
         let request = CleanupWorker.Request(
             groups: target == .applications || target == .spaceLens ? [] : currentGroups,
@@ -775,7 +836,7 @@ final class AppModel {
         let stop = ScanWork.Cancellation()
         cleanupStop = stop
         cleanupProgress = CleanupProgress(name: "Reading the Trash")
-        let before = freeSpace
+        let before = FileUtils.freeSpace()
         Task {
             let progress: @Sendable (CleanupProgress) -> Void = { [weak self] tick in
                 Task { @MainActor in
@@ -817,6 +878,10 @@ final class AppModel {
     func refreshDiskNumbers() {
         hasFullDiskAccess = FileUtils.hasFullDiskAccess()
         totalSpace = FileUtils.totalSpace()
-        stats.sample()   // sampling triggers refreshHealth, which re-reads free space
+        // Read directly rather than through the sample: an explicit refresh must update free
+        // space even if no window happens to be visible at that instant.
+        freeSpace = FileUtils.freeSpace()
+        lastFreeSpaceRead = ProcessInfo.processInfo.systemUptime
+        stats.sample()
     }
 }

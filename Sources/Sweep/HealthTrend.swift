@@ -1,6 +1,6 @@
 import Foundation
 
-struct HealthAssessment {
+struct HealthAssessment: Equatable {
     var sustainedCPU = false
     var memoryStrained = false
     var cpuAverage: Double = 0
