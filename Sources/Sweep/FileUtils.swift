@@ -139,13 +139,34 @@ enum FileUtils {
         (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
     }
 
-    /// macOS hides most of ~/Library from apps without Full Disk Access, which makes every
-    /// scan look far smaller than it really is. Probing a TCC-protected file is the reliable test.
+    /// macOS does not expose a direct Full Disk Access status API. Probe protected files
+    /// without reading their contents. macOS 27 no longer allows apps to access the local
+    /// TCC database directly, so only older systems use it as a fallback.
     static func hasFullDiskAccess() -> Bool {
-        let probe = home.appending(path: "Library/Application Support/com.apple.TCC/TCC.db")
-        guard let handle = try? FileHandle(forReadingFrom: probe) else { return false }
-        try? handle.close()
-        return true
+        canOpenAny(fullDiskAccessProbes(osMajor: ProcessInfo.processInfo.operatingSystemVersion.majorVersion))
+    }
+
+    static func fullDiskAccessProbes(osMajor: Int) -> [URL] {
+        var probes = [
+            home.appending(path: "Library/Safari/History.db"),
+            home.appending(path: "Library/Messages/chat.db")
+        ]
+        if osMajor < 27 {
+            probes += [
+                home.appending(path: "Library/Application Support/com.apple.TCC/TCC.db"),
+                URL(fileURLWithPath: "/Library/Application Support/com.apple.TCC/TCC.db")
+            ]
+        }
+        return probes
+    }
+
+    static func canOpenAny(_ probes: [URL]) -> Bool {
+        for probe in probes {
+            guard let handle = try? FileHandle(forReadingFrom: probe) else { continue }
+            try? handle.close()
+            return true
+        }
+        return false
     }
 
     static func openFullDiskAccessSettings() {

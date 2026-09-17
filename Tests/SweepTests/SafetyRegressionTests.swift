@@ -24,6 +24,15 @@ final class SafetyRegressionTests: XCTestCase {
         return url
     }
 
+    func testFullDiskAccessProbeDoesNotDependOnOneDatabasePath() throws {
+        let missing = directory.appendingPathComponent("absent/TCC.db")
+        let available = try file("protected-fixture.db")
+        XCTAssertFalse(FileUtils.canOpenAny([missing]))
+        XCTAssertTrue(FileUtils.canOpenAny([missing, available]))
+        XCTAssertFalse(FileUtils.fullDiskAccessProbes(osMajor: 27).contains { $0.lastPathComponent == "TCC.db" })
+        XCTAssertTrue(FileUtils.fullDiskAccessProbes(osMajor: 26).contains { $0.lastPathComponent == "TCC.db" })
+    }
+
     func testDifferentUnsampledBytesAreNotDuplicates() throws {
         let original = Data(repeating: 0, count: 1_048_576)
         var changed = original

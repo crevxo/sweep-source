@@ -41,31 +41,22 @@ struct MenuBarView: View {
         max(320, (NSScreen.main?.visibleFrame.height ?? 800) - 24)
     }
 
-    /// Seeded near the panel's usual height so it does not visibly resize on first open.
-    @State private var contentHeight: CGFloat = 560
-
     var body: some View {
-        // The panel grew past the height of the screen and its top slid up under the menu
-        // bar, taking the health score with it. It now sizes to its content until it runs
-        // out of room, then scrolls.
+        // Keep the host window at one height. Resizing it after the first layout leaves
+        // exposed system glass above and below the content on newer macOS releases.
+        // Extra cards remain reachable by scrolling.
         ScrollView(.vertical) {
             content
                 .padding(14)
-                // `fixedSize` is what makes the measurement below safe. Without it the
-                // content answers with whatever height the ScrollView offers, that answer
-                // sets the ScrollView's height, and the next pass measures against the new
-                // offer — a layout loop that never settles and pins a core at 100%. Pinned
-                // to its intrinsic height, the content gives the same answer every pass no
-                // matter what the frame underneath ends up being.
                 .fixedSize(horizontal: false, vertical: true)
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
         }
         .scrollBounceBehavior(.basedOnSize)
-        .frame(width: 350, height: min(max(contentHeight, 1), maxPanelHeight))
-        .background(
+        .frame(width: 350, height: min(410, maxPanelHeight))
+        .background {
             LinearGradient(colors: Section.activity.gradient,
                            startPoint: .topLeading, endPoint: .bottomTrailing)
-        )
+                .ignoresSafeArea()
+        }
         .preferredColorScheme(.dark)
         .onAppear { model.surfaceAppeared() }
         .onDisappear { model.surfaceDisappeared() }
