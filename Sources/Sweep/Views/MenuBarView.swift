@@ -41,26 +41,29 @@ struct MenuBarView: View {
         max(320, (NSScreen.main?.visibleFrame.height ?? 800) - 24)
     }
 
+    /// Sized to hold every row at once, including the two that come and go.
+    private static let panelHeight: CGFloat = 520
+    /// The advice line runs to two lines at its longest; the memory row is always one.
+    private static let adviceHeight: CGFloat = 46
+    private static let memoryRowHeight: CGFloat = 37
+
     var body: some View {
-        // Keep the host window at one height. Resizing it after the first layout leaves
-        // exposed system glass above and below the content on newer macOS releases.
-        // Extra cards remain reachable by scrolling.
-        ScrollView(.vertical) {
-            content
-                .padding(14)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .scrollBounceBehavior(.basedOnSize)
-        .frame(width: 350, height: min(410, maxPanelHeight))
-        .background {
-            LinearGradient(colors: Section.activity.gradient,
-                           startPoint: .topLeading, endPoint: .bottomTrailing)
-                .ignoresSafeArea()
-        }
-        .preferredColorScheme(.dark)
-        .onAppear { model.surfaceAppeared() }
-        .onDisappear { model.surfaceDisappeared() }
-        .task { model.refreshDiskNumbers() }
+        // One window, one height, no scrolling. The height is fixed rather than measured
+        // because resizing the host window after its first layout leaves exposed system
+        // glass above and below the content. Everything inside is kept to a known height —
+        // the two optional rows always occupy their space — so the panel never outgrows it.
+        content
+            .padding(14)
+            .frame(width: 350, height: min(Self.panelHeight, maxPanelHeight), alignment: .top)
+            .background {
+                LinearGradient(colors: Section.activity.gradient,
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+                    .ignoresSafeArea()
+            }
+            .preferredColorScheme(.dark)
+            .onAppear { model.surfaceAppeared() }
+            .onDisappear { model.surfaceDisappeared() }
+            .task { model.refreshDiskNumbers() }
     }
 
     private var content: some View {
@@ -100,21 +103,23 @@ struct MenuBarView: View {
 
             // The single best next step, on the same footing as the score itself. Gating this
             // on a threshold left the tile showing a middling number and no way to act on it.
-            if let step = model.health.improvements.first {
-                HStack(spacing: 8) {
-                    Image(systemName: "lightbulb.fill")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Color(hex: 0xFFC24B))
-                    Text(step.fix)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.white.opacity(0.75))
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
-                }
-                .padding(9)
-                .background(.white.opacity(0.07))
-                .glassCard(9)
+            // Always present, even with nothing to suggest: the panel is one fixed window,
+            // and a row that comes and go would resize it.
+            HStack(spacing: 8) {
+                Image(systemName: "lightbulb.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color(hex: 0xFFC24B))
+                Text(model.health.improvements.first?.fix ?? "Every reading is where it should be.")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.white.opacity(0.75))
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
             }
+            .padding(.horizontal, 9)
+            .frame(height: Self.adviceHeight, alignment: .center)
+            .background(.white.opacity(0.07))
+            .glassCard(9)
 
             TileRow {
                 StatTile(
@@ -161,17 +166,25 @@ struct MenuBarView: View {
                 TrashTile()
             }
 
-            if let hog = model.memory.hogs.first, hog.bytes > 1_073_741_824 {
-                HStack(spacing: 9) {
-                    if let url = hog.bundleURL {
-                        Image(nsImage: NSWorkspace.shared.icon(forFile: url.path))
-                            .resizable().frame(width: 17, height: 17)
-                    }
-                    Text("\(hog.name) is holding \(formatBytes(hog.bytes))")
+            // Also always present. It names the biggest app whatever it is holding; the Quit
+            // button only appears once that is worth acting on.
+            HStack(spacing: 9) {
+                let hog = model.memory.hogs.first
+                if let url = hog?.bundleURL {
+                    Image(nsImage: NSWorkspace.shared.icon(forFile: url.path))
+                        .resizable().frame(width: 17, height: 17)
+                } else {
+                    Image(systemName: "memorychip.fill")
                         .font(.system(size: 12))
-                        .foregroundStyle(.white.opacity(0.8))
-                        .lineLimit(1)
-                    Spacer()
+                        .foregroundStyle(.white.opacity(0.6))
+                        .frame(width: 17, height: 17)
+                }
+                Text(hog.map { "\($0.name) is holding \(formatBytes($0.bytes))" } ?? "Reading memory use…")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.8))
+                    .lineLimit(1)
+                Spacer(minLength: 6)
+                if let hog, hog.bytes > 1_073_741_824 {
                     Button {
                         model.memory.quit(hog)
                     } label: {
@@ -183,10 +196,13 @@ struct MenuBarView: View {
                     }
                     .buttonStyle(.plain)
                 }
-                .padding(10)
-                .background(.white.opacity(0.07))
-                .glassCard(10)
             }
+            .padding(.horizontal, 10)
+            .frame(height: Self.memoryRowHeight)
+            .background(.white.opacity(0.07))
+            .glassCard(10)
+
+            Spacer(minLength: 0)
 
             Divider().overlay(.white.opacity(0.12))
 
