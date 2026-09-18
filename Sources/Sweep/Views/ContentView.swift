@@ -28,29 +28,10 @@ struct ContentView: View {
         .disabled(model.isCleaning)
         .overlay {
             if model.isCleaning {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text(model.cleanupProgress.name).font(.system(size: 14, weight: .semibold)).lineLimit(1)
-                    if model.cleanupProgress.total > 0 {
-                        ProgressView(value: Double(model.cleanupProgress.completed), total: Double(max(1, model.cleanupProgress.total)))
-                            .tint(model.section.accent)
-                        Text("\(model.cleanupProgress.completed) of \(model.cleanupProgress.total) items processed")
-                            .font(.system(size: 12)).foregroundStyle(.secondary)
-                    } else {
-                        ProgressView().controlSize(.small)
-                    }
-                    if model.canStopCleanup {
-                        Button(model.cleanupStopRequested ? "Stopping after this item…" : "Stop after this item") { model.stopCleanup() }
-                            .disabled(model.cleanupStopRequested)
-                    } else {
-                        Text("This system operation needs to finish before another cleanup can start.")
-                            .font(.system(size: 12)).foregroundStyle(.secondary)
-                    }
-                }
-                .frame(width: 340)
-                .padding(20)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+                CleanupProgressCard()
             }
         }
+        .animation(.easeInOut(duration: 0.2), value: model.isCleaning)
         .ignoresSafeArea()
         .overlay(alignment: .top) {
             UpdateBanner()
