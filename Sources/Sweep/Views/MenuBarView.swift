@@ -41,6 +41,8 @@ struct MenuBarView: View {
         max(320, (NSScreen.main?.visibleFrame.height ?? 800) - 24)
     }
 
+    /// Rounder than the system's own popover corner.
+    private static let cornerRadius: CGFloat = 18
     /// Sized to hold every row at once, including the two that come and go.
     private static let panelHeight: CGFloat = 520
     /// The advice line runs to two lines at its longest; the memory row is always one.
@@ -60,6 +62,11 @@ struct MenuBarView: View {
                                startPoint: .topLeading, endPoint: .bottomTrailing)
                     .ignoresSafeArea()
             }
+            // The panel's own corners come from the host window, not from anything SwiftUI
+            // draws, so rounding them further means taking the window's background away and
+            // masking its frame view instead.
+            .clipShape(RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous))
+            .background(PanelChrome(radius: Self.cornerRadius))
             .preferredColorScheme(.dark)
             .onAppear { model.surfaceAppeared() }
             .onDisappear { model.surfaceDisappeared() }
@@ -400,5 +407,38 @@ private struct MenuAction: View {
             .background(Capsule().fill(.white.opacity(0.14)))
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// Clears the host window's own background and masks its frame view, so the panel's corners
+/// are the ones drawn above rather than the system's. Without clearing the background, the
+/// system's square-ish glass keeps showing in the gap outside the rounder mask.
+private struct PanelChrome: NSViewRepresentable {
+    let radius: CGFloat
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        DispatchQueue.main.async { apply(to: view.window) }
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        DispatchQueue.main.async { apply(to: view.window) }
+    }
+
+    private func apply(to window: NSWindow?) {
+        guard let window else { return }
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.hasShadow = true
+
+        guard let frame = window.contentView?.superview else { return }
+        frame.wantsLayer = true
+        frame.layer?.backgroundColor = NSColor.clear.cgColor
+        frame.layer?.cornerRadius = radius
+        frame.layer?.cornerCurve = .continuous
+        frame.layer?.masksToBounds = true
+        // The shadow is cast from the window's opaque area, which has just changed shape.
+        window.invalidateShadow()
     }
 }
