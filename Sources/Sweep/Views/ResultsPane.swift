@@ -111,7 +111,13 @@ private struct GroupsList: View {
     var body: some View {
         ScrollView {
             LazyVStack(spacing: 9) {
-                if model.currentGroups.isEmpty {
+                // First, because it is the one part of a clean that asks for a password, and
+                // the user should see it before pressing Clean rather than after scrolling.
+                if model.section == .cleanup || model.section == .smartCare {
+                    SystemJunkPanel()
+                }
+
+                if model.currentGroups.isEmpty && !(model.section == .cleanup || model.section == .smartCare) {
                     EmptyResult(text: "Nothing to clean here. Your Mac is already tidy.")
                 }
 
@@ -125,10 +131,6 @@ private struct GroupsList: View {
 
                 if model.section == .performance {
                     MaintenancePanel()
-                }
-
-                if model.section == .cleanup || model.section == .smartCare {
-                    SystemJunkPanel()
                 }
             }
             .glassGroup()
@@ -387,57 +389,30 @@ private struct SummaryCard: View {
 /// scanning never interrupts you with a password box.
 private struct SystemJunkPanel: View {
     @Environment(AppModel.self) private var model
-    @State private var confirming = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 9) {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 11) {
+                Checkbox(state: model.includeSystemJunk ? .on : .off) {
+                    model.includeSystemJunk.toggle()
+                }
                 Image(systemName: "lock.shield.fill")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(model.section.accent)
-                Text("System Junk")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.white)
-                Spacer()
-                if case .ready = model.systemJunkStatus, model.systemJunkTotal > 0 {
-                    Text(formatBytes(model.systemJunkTotal))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("System Junk")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(.white)
-                        .monospacedDigit()
+                    Text(subtitle)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.white.opacity(0.55))
+                        .fixedSize(horizontal: false, vertical: true)
                 }
+                Spacer()
+                trailing
             }
 
-            switch model.systemJunkStatus {
-            case .idle, .cancelled:
-                Text("Caches and logs outside your home folder, owned by macOS. Checking them needs your admin password.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.white.opacity(0.6))
-                    .fixedSize(horizontal: false, vertical: true)
-
-                if case .cancelled = model.systemJunkStatus {
-                    Text("Cancelled. Nothing was touched.")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.white.opacity(0.45))
-                }
-
-                Button { model.measureSystemJunk() } label: {
-                    Text("Check System Junk")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 16).padding(.vertical, 8)
-                        .background(Capsule().fill(.white.opacity(0.18)))
-                }
-                .buttonStyle(.plain)
-
-            case .working:
-                HStack(spacing: 9) {
-                    ProgressView().controlSize(.small)
-                    Text("Waiting for your password…")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.white.opacity(0.7))
-                }
-
-            case .ready:
+            if case .ready = model.systemJunkStatus {
                 ForEach(model.systemJunk) { entry in
                     HStack(spacing: 11) {
                         Image(systemName: entry.bytes > 0 ? "doc.on.doc.fill" : "clock.arrow.circlepath")
@@ -461,50 +436,58 @@ private struct SystemJunkPanel: View {
                                 .monospacedDigit()
                         }
                     }
-                    .padding(.vertical, 5)
+                    .padding(.leading, 29)
+                    .padding(.vertical, 4)
+                    .opacity(model.includeSystemJunk ? 1 : 0.45)
                 }
-
-                HStack(spacing: 10) {
-                    Button { confirming = true } label: {
-                        Text("Clean System Junk")
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 16).padding(.vertical, 8)
-                            .background(Capsule().fill(model.section.accent.opacity(0.85)))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(model.systemJunkTotal == 0)
-
-                    Text("Asks for your password again.")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.white.opacity(0.45))
-                }
-
-            case .done:
-                Label("System junk removed.", systemImage: "checkmark.circle.fill")
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(Color(hex: 0x39D96B))
-
-            case .failed(let message):
-                Text("Could not check: \(message)")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.orange.opacity(0.9))
-                    .lineLimit(3)
             }
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .glassCard(13)
-        .padding(.top, 6)
-        .confirmationDialog(
-            "Remove \(formatBytes(model.systemJunkTotal)) of system junk?",
-            isPresented: $confirming,
-            titleVisibility: .visible
-        ) {
-            Button("Clean", role: .destructive) { model.cleanSystemJunk() }
-            Button("Cancel", role: .cancel) { }
-        } message: {
-            Text("These are macOS's own caches and logs. They are deleted outright rather than moved to the Trash, because the Trash cannot hold files owned by the system. macOS rebuilds them as needed.")
+    }
+
+    private var subtitle: String {
+        switch model.systemJunkStatus {
+        case .done:
+            return "Removed. Clean again later to clear what macOS has built up since."
+        case .cancelled:
+            return "Password cancelled, so nothing here was touched."
+        case .failed(let message):
+            return "Could not reach it: \(message)"
+        default:
+            return model.includeSystemJunk
+                ? "macOS's own caches and logs. Cleaned with everything else; Clean asks for your admin password."
+                : "macOS's own caches and logs. Tick to include them when you press Clean."
+        }
+    }
+
+    @ViewBuilder private var trailing: some View {
+        switch model.systemJunkStatus {
+        case .ready:
+            if model.systemJunkTotal > 0 {
+                Text(formatBytes(model.systemJunkTotal))
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .monospacedDigit()
+            }
+        case .working:
+            ProgressView().controlSize(.small)
+        case .done:
+            Image(systemName: "checkmark.circle.fill")
+                .foregroundStyle(Color(hex: 0x39D96B))
+        default:
+            // Sizes are optional: seeing them costs a password of its own, so it is offered,
+            // not required.
+            Button { model.measureSystemJunk() } label: {
+                Text("Check size")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .background(Capsule().fill(.white.opacity(0.14)))
+            }
+            .buttonStyle(.plain)
+            .help("Needs your admin password")
         }
     }
 }
@@ -678,18 +661,18 @@ private struct ActionBar: View {
                         .padding(.vertical, 12)
                         .background {
                             Capsule().fill(
-                                model.selectedCount > 0
+                                canClean
                                 ? LinearGradient(colors: [model.section.accent, model.section.accent.opacity(0.72)],
                                                  startPoint: .top, endPoint: .bottom)
                                 : LinearGradient(colors: [.white.opacity(0.12), .white.opacity(0.12)],
                                                  startPoint: .top, endPoint: .bottom)
                             )
                         }
-                        .shadow(color: model.selectedCount > 0 ? model.section.accent.opacity(0.5) : .clear,
+                        .shadow(color: canClean ? model.section.accent.opacity(0.5) : .clear,
                                 radius: 14, y: 5)
             }
             .buttonStyle(.plain)
-            .disabled(model.selectedCount == 0)
+            .disabled(!canClean)
         }
         .padding(.horizontal, 34)
         .padding(.vertical, 18)
@@ -716,7 +699,11 @@ private struct ActionBar: View {
         }
     }
 
+    /// System junk alone is enough to clean, even with nothing ticked in the list.
+    private var canClean: Bool { model.selectedCount > 0 || model.cleansSystemJunk }
+
     private var confirmTitle: String {
+        if model.selectedCount == 0 && model.cleansSystemJunk { return "Clean system junk?" }
         let size = formatBytes(model.selectedTotal)
         switch model.removalKind {
         case .disable:
@@ -746,6 +733,12 @@ private struct ActionBar: View {
     }
 
     private var confirmMessage: String {
+        guard model.cleansSystemJunk else { return listMessage }
+        let system = "System junk is deleted outright, since the Trash cannot hold files owned by macOS, and needs your admin password. macOS rebuilds it as needed."
+        return model.selectedCount == 0 ? system : listMessage + "\n\n" + system
+    }
+
+    private var listMessage: String {
         switch model.removalKind {
         case .disable:
             return "Login items are unregistered and background agents go to the Trash. Nothing else is touched."
@@ -779,9 +772,10 @@ private struct ActionBar: View {
     }
 
     private var selectionLabel: String {
-        guard model.selectedCount > 0 else { return "Nothing selected" }
-        if model.selectedTotal > 0 { return "\(formatBytes(model.selectedTotal)) selected" }
-        return "\(model.selectedCount) selected"
+        let system = model.cleansSystemJunk
+        guard model.selectedCount > 0 else { return system ? "System junk" : "Nothing selected" }
+        let base = model.selectedTotal > 0 ? "\(formatBytes(model.selectedTotal)) selected" : "\(model.selectedCount) selected"
+        return system ? base + " + system junk" : base
     }
 
     /// Mirrors the confirmation, so the bar never promises something the dialog contradicts.

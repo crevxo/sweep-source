@@ -8,26 +8,23 @@ struct ActivityView: View {
             VStack(spacing: 14) {
                 header
 
-                // Mac Health is much taller than the small stat cards, so it is paired with
-                // two of them stacked. Those two keep their own height rather than being
-                // stretched to fill the column: stretching them just opened a large empty
-                // area inside each card, under content that had already finished. The slack
-                // goes to the spacer instead, where it reads as layout rather than as a hole
-                // in a card.
-                EqualHeightRow {
-                    MacHealthCard()
+                // Two columns that each stack their cards at natural height, rather than rows
+                // that stretch every card to match its neighbour. Stretching is what left
+                // Memory Watch and Time Saved with large empty areas under content that had
+                // already ended. The cards are split so the columns come out close in height:
+                // the tall health card with Memory Watch, the three shorter ones opposite.
+                HStack(alignment: .top, spacing: 14) {
                     VStack(spacing: 14) {
-                        StorageClearedCard()
-                            .fixedSize(horizontal: false, vertical: true)
-                        TimeSavedCard()
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 0)
+                        MacHealthCard().fixedSize(horizontal: false, vertical: true)
+                        MemoryCard().fixedSize(horizontal: false, vertical: true)
                     }
-                }
-
-                EqualHeightRow {
-                    MemoryCard()
-                    RecentActivityCard()
+                    .frame(maxWidth: .infinity)
+                    VStack(spacing: 14) {
+                        StorageClearedCard().fixedSize(horizontal: false, vertical: true)
+                        TimeSavedCard().fixedSize(horizontal: false, vertical: true)
+                        RecentActivityCard().fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity)
                 }
 
                 StorageOverviewView()
@@ -59,19 +56,6 @@ struct ActivityView: View {
 }
 
 // MARK: - Cards
-
-/// Two side-by-side cards that both take the height of the taller one.
-private struct EqualHeightRow<Content: View>: View {
-    @ViewBuilder var content: Content
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 14) {
-            content
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .fixedSize(horizontal: false, vertical: true)
-    }
-}
 
 private struct Card<Content: View>: View {
     var title: String
@@ -417,7 +401,7 @@ private struct MemoryCard: View {
                 Divider().overlay(.white.opacity(0.10))
 
                 Toggle(isOn: $memory.enabled) {
-                    Text("Warn me when an app passes")
+                    Text("Warn me when memory runs short, or an app passes")
                         .font(.system(size: 12.5))
                         .foregroundStyle(.white.opacity(0.85))
                 }

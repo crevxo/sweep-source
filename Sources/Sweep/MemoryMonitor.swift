@@ -198,6 +198,28 @@ final class MemoryMonitor {
         await pendingRefresh?.value
     }
 
+    /// When the warning for low memory last went out, across all apps. Pressure on an 8 GB
+    /// Mac can sit at warning for an hour; one nudge per stretch is useful, one a minute is not.
+    @ObservationIgnored private var lastPressureWarning: Date?
+    private let pressureQuietPeriod: TimeInterval = 20 * 60
+
+    /// Called while macOS has reported memory pressure for a sustained minute. The per-app
+    /// threshold rarely fires on a small Mac, where the trouble is several medium apps
+    /// adding up rather than one giant, so this names the biggest app you are not using right
+    /// now and offers to quit it.
+    func considerPressureWarning() {
+        guard enabled, hasBaseline else { return }
+        if let last = lastPressureWarning, Date().timeIntervalSince(last) < pressureQuietPeriod { return }
+        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let me = ProcessInfo.processInfo.processIdentifier
+        guard let target = latestHogs.first(where: {
+            $0.id != front && $0.id != me && $0.bytes >= 400 * 1024 * 1024 && !isSnoozed($0.name)
+        }) else { return }
+        lastPressureWarning = Date()
+        lastWarned[target.id] = Date()
+        MemoryAlertPanel.shared.show(hog: target, reason: .pressure)
+    }
+
     private func considerWarning() {
 
         guard hasBaseline else { hasBaseline = true; return }
@@ -208,6 +230,8 @@ final class MemoryMonitor {
         if let last = lastWarned[worst.id], Date().timeIntervalSince(last) < quietPeriod { return }
 
         lastWarned[worst.id] = Date()
+        // One card at a time: a threshold warning counts as the low-memory nudge too.
+        lastPressureWarning = Date()
         MemoryAlertPanel.shared.show(hog: worst)
     }
 

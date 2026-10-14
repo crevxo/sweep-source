@@ -167,17 +167,38 @@ final class AppModel {
         systemJunk.filter { systemJunkSelected.contains($0.key) }.reduce(0) { $0 + $1.bytes }
     }
 
+    /// Caches and archived logs regenerate, so they are safe defaults. Document versions are
+    /// your old drafts and snapshots are macOS's business: both start unticked, in line with
+    /// everything else that holds real content.
+    static let systemJunkSafeDefaults: Set<String> = ["system-caches", "system-logs", "rotated-logs"]
+
+    /// Whether Clean in Cleanup and Smart Care also clears system junk. It rides along with
+    /// the main Clean so there is one button and one password prompt, at the moment of
+    /// cleaning, rather than a separate check and a separate clean further down the page.
+    var includeSystemJunk: Bool = UserDefaults.standard.object(forKey: "sweep.includeSystemJunk") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(includeSystemJunk, forKey: "sweep.includeSystemJunk") }
+    }
+
+    /// What Clean would pass to the helper: the ticked categories once sizes have been
+    /// checked, the safe defaults otherwise.
+    var systemJunkCleanKeys: [String] {
+        if case .ready = systemJunkStatus { return Array(systemJunkSelected) }
+        return Array(Self.systemJunkSafeDefaults)
+    }
+
+    var cleansSystemJunk: Bool {
+        guard section == .cleanup || section == .smartCare, includeSystemJunk else { return false }
+        if case .working = systemJunkStatus { return false }
+        return !systemJunkCleanKeys.isEmpty
+    }
+
     func measureSystemJunk() {
         systemJunkStatus = .working
         Task {
             do {
                 systemJunk = try await PrivilegedHelper.measure()
-                // Caches and archived logs regenerate, so they are safe defaults. Document
-                // versions are your old drafts and snapshots are macOS's business: both start
-                // unticked, in line with everything else that holds real content.
-                let safeByDefault: Set<String> = ["system-caches", "system-logs", "rotated-logs"]
                 systemJunkSelected = Set(
-                    systemJunk.filter { $0.bytes > 0 && safeByDefault.contains($0.key) }.map(\.key)
+                    systemJunk.filter { $0.bytes > 0 && Self.systemJunkSafeDefaults.contains($0.key) }.map(\.key)
                 )
                 systemJunkStatus = .ready
             } catch PrivilegedHelper.Failure.cancelled {
@@ -279,6 +300,10 @@ final class AppModel {
         let assessment = healthTrend.record(cpu: stats.liveCPU, memory: stats.liveMemory,
                                             pressure: HealthMonitor.memoryPressureLevel().value,
                                             swap: HealthMonitor.swapUsed())
+        // Pressure has held for the last minute: nudge, whether or not a window is open.
+        if !assessment.warmingUp && assessment.pressureAverage >= 0.5 {
+            memory.considerPressureWarning()
+        }
 
         // Hidden, the only job is keeping the one-minute history unbroken. Rebuilding the
         // report and republishing it would invalidate every observing view — which stay
@@ -718,6 +743,7 @@ final class AppModel {
         // skew the before/after shown on the finish screen.
         let freeBefore = FileUtils.freeSpace()
         let kind = activityKind
+        let systemKeys = cleansSystemJunk ? systemJunkCleanKeys : []
         let request = CleanupWorker.Request(
             groups: target == .applications || target == .spaceLens ? [] : currentGroups,
             nodes: target == .spaceLens ? Array(spaceMarked.values) : [],
@@ -751,7 +777,6 @@ final class AppModel {
                 selectedApps = selectedApps.intersection(Set(apps.map(\.id)))
                 remainingAppFiles = result.groups
             case .spaceLens:
-                // Sizes changed under every folder measured so far, so nothing cached holds.
                 // Sizes changed under every folder measured so far, including folders on
                 // screen that held something marked further down, so the current folder is
                 // measured again rather than patched.
@@ -783,6 +808,32 @@ final class AppModel {
                     cleanupFailures.append("System files were left in place because the password prompt was cancelled.")
                 } catch {
                     cleanupFailures.append("System files could not be removed: " + String(describing: error))
+                }
+            }
+            if !systemKeys.isEmpty && !stop.isCancelled {
+                // Last, so the password prompt comes after everything that needs none, and
+                // cancelling it leaves the rest of the clean done rather than undone.
+                cleanupStop = nil
+                cleanupProgress = CleanupProgress(name: "Removing system junk")
+                systemJunkStatus = .working
+                do {
+                    let entries = try await PrivilegedHelper.clean(keys: systemKeys)
+                    let erased = entries.filter { $0.status == .erased }
+                    extra += erased.reduce(0) { $0 + $1.bytes }
+                    result.removed += erased.count
+                    result.entries += entries
+                    if entries.contains(where: { $0.status == .failed }) {
+                        cleanupFailures.append("Some system junk could not be removed.")
+                    }
+                    systemJunk = []
+                    systemJunkSelected = []
+                    systemJunkStatus = .done
+                } catch PrivilegedHelper.Failure.cancelled {
+                    systemJunkStatus = .cancelled
+                    cleanupFailures.append("System junk was left in place because the password prompt was cancelled.")
+                } catch {
+                    systemJunkStatus = .failed(String(describing: error))
+                    cleanupFailures.append("System junk could not be removed: " + String(describing: error))
                 }
             }
             refreshDiskNumbers()

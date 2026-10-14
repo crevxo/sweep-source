@@ -16,12 +16,20 @@ final class MemoryAlertPanel {
     /// `manual` is for the Free Up button, where the user asked for this rather than being
     /// interrupted by it: the card asks before quitting anything, drops the snooze options
     /// that only make sense for an unprompted warning, and waits instead of timing out.
+    enum Reason { case threshold, manual, pressure }
+
     func show(hog: MemoryHog, manual: Bool = false) {
+        show(hog: hog, reason: manual ? .manual : .threshold)
+    }
+
+    func show(hog: MemoryHog, reason: Reason) {
+        let manual = reason == .manual
         close()
 
         let view = MemoryAlertView(
             hog: hog,
             isManual: manual,
+            isPressure: reason == .pressure,
             onQuit: { [weak self] in
                 self?.monitor?.quit(hog)
                 self?.close()
@@ -89,6 +97,7 @@ final class MemoryAlertPanel {
 private struct MemoryAlertView: View {
     let hog: MemoryHog
     var isManual: Bool = false
+    var isPressure: Bool = false
     var onQuit: () -> Void
     var onSnooze: (MemoryMonitor.SnoozeLength) -> Void
     var onDismiss: () -> Void
@@ -107,13 +116,17 @@ private struct MemoryAlertView: View {
             }
 
             VStack(alignment: .leading, spacing: 4) {
-                Text(isManual ? "Quit \(hog.name)?" : "\(hog.name) is using a lot of memory")
+                Text(isManual ? "Quit \(hog.name)?"
+                     : isPressure ? "Your Mac is short on memory"
+                     : "\(hog.name) is using a lot of memory")
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(.white)
                     .lineLimit(2)
 
                 Text(isManual
                      ? "It is holding \(formatBytes(hog.bytes)), more than anything else open. It will ask you to save any unsaved work first."
+                     : isPressure
+                     ? "\(hog.name) is holding \(formatBytes(hog.bytes)) and is not the app you are using. Quitting it is the fastest way to get memory back."
                      : "\(formatBytes(hog.bytes)) right now. Quitting it will free that up.")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.white.opacity(0.68))
