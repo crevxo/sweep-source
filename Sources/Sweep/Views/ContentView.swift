@@ -25,13 +25,6 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .disabled(model.isCleaning)
-        .overlay {
-            if model.isCleaning {
-                CleanupProgressCard()
-            }
-        }
-        .animation(.easeInOut(duration: 0.2), value: model.isCleaning)
         .ignoresSafeArea()
         .overlay(alignment: .top) {
             UpdateBanner()

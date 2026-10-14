@@ -5,11 +5,11 @@ struct SpaceLensList: View {
 
     var body: some View {
         VStack(spacing: 12) {
-            Breadcrumbs()
-
             ScrollView {
                 LazyVStack(spacing: 7) {
-                    if model.spaceNodes.isEmpty {
+                    if let loading = model.spaceLoading {
+                        EmptyResult(text: loading.label)
+                    } else if model.spaceNodes.isEmpty {
                         EmptyResult(text: "This folder is empty.")
                     }
                     ForEach(model.spaceNodes) { node in
@@ -20,43 +20,6 @@ struct SpaceLensList: View {
                 .padding(.bottom, 18)
             }
         }
-    }
-}
-
-private struct Breadcrumbs: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        HStack(spacing: 6) {
-            if model.spacePath.count > 1 {
-                Button {
-                    model.ascend(to: model.spacePath.count - 2)
-                } label: {
-                    Label("Up", systemImage: "chevron.left")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.75))
-                }
-                .buttonStyle(.plain)
-                .padding(.trailing, 8)
-            }
-            ForEach(Array(model.spacePath.enumerated()), id: \.offset) { index, url in
-                if index > 0 {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(.white.opacity(0.35))
-                }
-                Button {
-                    model.ascend(to: index)
-                } label: {
-                    Text(url.standardizedFileURL == FileUtils.home.standardizedFileURL ? "Home" : url.lastPathComponent)
-                        .font(.system(size: 12.5, weight: index == model.spacePath.count - 1 ? .semibold : .regular))
-                        .foregroundStyle(.white.opacity(index == model.spacePath.count - 1 ? 1 : 0.6))
-                }
-                .buttonStyle(.plain)
-            }
-            Spacer()
-        }
-        .padding(.horizontal, 34)
     }
 }
 

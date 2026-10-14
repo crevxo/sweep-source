@@ -17,7 +17,12 @@ struct DetailPane: View {
             }
 
             ZStack {
-                if model.section == .activity {
+                if model.isCleaning {
+                    // Cleaning takes the whole pane in the scan's own layout, so pressing
+                    // Clean feels like the second half of the scan rather than a dialog.
+                    ScanningView(tick: cleaningTick, heroShape: heroShape, mode: .cleaning)
+                        .transition(.opacity)
+                } else if model.section == .activity {
                     ActivityView()
                         .transition(.paneChange)
                 } else if let summary = model.completion {
@@ -44,9 +49,19 @@ struct DetailPane: View {
         // is most of what makes the change feel smooth rather than switched.
         .animation(.spring(response: 0.45, dampingFraction: 0.85), value: model.currentState)
         .animation(.spring(response: 0.45, dampingFraction: 0.85), value: model.completion)
+        .animation(.spring(response: 0.45, dampingFraction: 0.85), value: model.isCleaning)
         .animation(.easeInOut(duration: 0.3), value: model.hasFullDiskAccess)
         .animation(.spring(response: 0.4, dampingFraction: 0.88), value: model.section)
         .task { model.refreshDiskNumbers() }
+    }
+
+    /// Cleanup progress in the scan's terms: the count leads the label, so a long file name
+    /// truncating in the middle never hides how far along it is.
+    private var cleaningTick: ScanTick {
+        let p = model.cleanupProgress
+        guard p.total > 0 else { return ScanTick(label: p.name) }
+        return ScanTick(label: "\(p.completed) of \(p.total) · \(p.name)",
+                        fraction: min(1, Double(p.completed) / Double(p.total)))
     }
 }
 
@@ -266,10 +281,15 @@ struct ScanButton: View {
 
 // MARK: - Scanning
 
+/// The working screen, shared by scanning and cleaning so the two read as one flow: the
+/// section's artwork breathing in the middle, a title, the capsule bar and what it is on.
 struct ScanningView: View {
+    enum Mode { case scanning, cleaning }
+
     @Environment(AppModel.self) private var model
     let tick: ScanTick
     var heroShape: Namespace.ID
+    var mode: Mode = .scanning
     @State private var spin = false
     /// Same reasoning as HeroArt: a scan running behind another app should not be paying
     /// for animation frames nobody is watching.
@@ -281,20 +301,11 @@ struct ScanningView: View {
 
         VStack(spacing: 26) {
             HStack {
-                Button {
-                    model.returnToSectionHome()
-                } label: {
-                    Label("Back", systemImage: "chevron.left")
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.8))
-                        .padding(.horizontal, 13)
-                        .padding(.vertical, 8)
-                        .background(.white.opacity(0.10))
-                        .glassCard(9)
-                }
-                .buttonStyle(.plain)
+                topControl
                 Spacer()
             }
+            // Same height whether or not there is a control, so the artwork never shifts.
+            .frame(height: 33)
             .padding(.horizontal, 34)
             .padding(.top, model.hasFullDiskAccess ? 46 : 18)
 
@@ -324,7 +335,7 @@ struct ScanningView: View {
             .frame(width: 230, height: 230)
 
             VStack(spacing: 14) {
-                Text("Looking through your Mac")
+                Text(title)
                     .font(.system(size: 26, weight: .semibold))
                     .foregroundStyle(.white)
 
@@ -374,6 +385,44 @@ struct ScanningView: View {
             Spacer()
         }
         .onAppear { spin = true }
+    }
+
+    private var title: String {
+        switch mode {
+        case .scanning: return "Looking through your Mac"
+        case .cleaning:
+            if model.cleanupStopRequested { return "Stopping" }
+            return model.section == .applications ? "Uninstalling" : "Cleaning up your Mac"
+        }
+    }
+
+    /// Back while scanning; while cleaning, the same pill becomes Stop. System files have
+    /// to finish in one go, so then there is nothing to press.
+    @ViewBuilder private var topControl: some View {
+        switch mode {
+        case .scanning:
+            pill("Back", icon: "chevron.left") { model.returnToSectionHome() }
+        case .cleaning:
+            if model.canStopCleanup {
+                pill(model.cleanupStopRequested ? "Stopping after this item" : "Stop after this item",
+                     icon: "stop.fill") { model.stopCleanup() }
+                    .disabled(model.cleanupStopRequested)
+                    .opacity(model.cleanupStopRequested ? 0.55 : 1)
+            }
+        }
+    }
+
+    private func pill(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(.white.opacity(0.8))
+                .padding(.horizontal, 13)
+                .padding(.vertical, 8)
+                .background(.white.opacity(0.10))
+                .glassCard(9)
+        }
+        .buttonStyle(.plain)
     }
 }
 

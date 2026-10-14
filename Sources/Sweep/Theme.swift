@@ -158,14 +158,22 @@ extension Color {
 /// Frosted panel used for result rows and cards.
 struct GlassCard: ViewModifier {
     var cornerRadius: CGFloat = 14
+
     func body(content: Content) -> some View {
-        content
-            .background(.white.opacity(0.08))
-            .overlay(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .stroke(.white.opacity(0.12), lineWidth: 1)
-            )
-            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        // Every card, row and pill in the app goes through here, so this one switch is what
+        // moves the whole interface onto Liquid Glass on macOS 26 and later. Earlier systems
+        // keep the flat frosted look it replaces.
+        if #available(macOS 26.0, *) {
+            content
+                .clipShape(shape)
+                .glassEffect(.regular.tint(.white.opacity(0.03)), in: shape)
+        } else {
+            content
+                .background(.white.opacity(0.08))
+                .overlay(shape.stroke(.white.opacity(0.12), lineWidth: 1))
+                .clipShape(shape)
+        }
     }
 }
 

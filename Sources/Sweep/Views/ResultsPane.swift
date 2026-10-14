@@ -10,7 +10,7 @@ struct ResultsPane: View {
             Group {
                 switch model.section {
                 case .applications: AppsList()
-                case .spaceLens:    SpaceLensList()
+                case .spaceLens:    SpaceLensView()
                 default:            GroupsList()
                 }
             }

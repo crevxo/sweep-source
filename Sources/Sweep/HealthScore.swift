@@ -82,79 +82,120 @@ enum HealthMonitor {
                        memoryPressure: Double, cpuLoad: Double,
                        assessment: HealthAssessment = HealthAssessment(), backgroundItems: Int?) -> HealthReport {
         var factors: [HealthFactor] = []
+        let gb: Double = 1_073_741_824
+        let ram = Double(ProcessInfo.processInfo.physicalMemory)
 
-        // Storage — the heaviest single factor, since a full disk affects everything.
+        // Storage. Full marks need a quarter of the drive free, which is roughly what macOS
+        // wants for swap, updates and the caches it rebuilds on its own.
         let freeFraction = totalSpace > 0 ? Double(freeSpace) / Double(totalSpace) : 1
+        let storageScore = ramp(freeFraction, bad: 0.05, good: 0.25)
         factors.append(HealthFactor(
             name: "Free Storage",
-            explanation: "Space left on the drive. macOS uses free space for swap and for installing updates, so it needs headroom long before the disk is actually full. Under about 10% things start failing rather than just slowing down.",
+            explanation: "Space left on the drive. macOS uses free space for swap, updates and its own caches, so it needs headroom well before the disk is full. Under about 10%, updates fail and swap has nowhere to go.",
             icon: "internaldrive.fill",
             reading: "\(formatBytes(freeSpace)) free · \(Int(freeFraction * 100))%",
-            score: ramp(freeFraction, bad: 0.03, good: 0.15),
-            weight: 30,
+            score: storageScore,
+            weight: 25,
             advice: freeFraction < 0.15 ? "Run Smart Care. macOS needs free space for swap and updates." : nil,
-            fix: freeFraction < 0.15
-                ? "Run Smart Care, then look through Large Files. macOS needs free space for swap and updates."
-                : ""
+            fix: freeFraction < 0.12
+                ? "Free up space now: run Smart Care, then go through My Clutter for big files you no longer need."
+                : "Run Smart Care to clear caches and leftovers. Aim to keep a quarter of the drive free."
         ))
 
-        let days = daysSinceBoot()
+        // Memory, graded on macOS's own pressure signal rather than on how full RAM is.
+        // A Mac at 80% used with no pressure is fine; the same Mac at warning is paging.
+        let level = memoryPressureLevel()
+        let pressure = assessment.warmingUp ? level.value : max(assessment.pressureAverage, level.value * 0.5)
         factors.append(HealthFactor(
-            name: "Since Restart",
-            explanation: "Time since boot, including sleep. Uptime alone does not mean something is wrong; a restart is suggested only when memory strain persists.",
-            icon: "clock.arrow.circlepath", reading: uptimeText(days),
-            score: days >= 10 && assessment.memoryStrained ? 0.7 : 1, weight: 5,
-            advice: nil,
-            fix: days >= 10 && assessment.memoryStrained ? "If closing unused apps does not help, save your work and restart." : ""
+            name: "Memory Pressure",
+            explanation: "How hard macOS is working to find free memory, the same signal Activity Monitor graphs. Normal means apps fit in RAM. Warning means macOS is compressing memory and paging to disk to keep up. Critical means apps are being slowed to make room.",
+            icon: "memorychip.fill",
+            reading: "\(level.label) · \(Int(memoryPressure * 100))% used",
+            score: max(0, 1 - pressure * 0.85),
+            weight: 20,
+            advice: pressure >= 0.5 ? "macOS is under memory pressure." : nil,
+            fix: pressure >= 0.75
+                ? "Memory is critical. Quit the biggest apps in Memory Watch, or save your work and restart."
+                : "Close apps and browser tabs you are not using. Memory Watch shows which ones hold the most."
         ))
-        factors.append(HealthFactor(
-            name: "RAM Usage",
-            explanation: "Active, wired and compressed RAM. High usage by itself is normal. Sweep looks for sustained high usage together with growing swap before recommending action.",
-            icon: "memorychip.fill", reading: "\(Int(memoryPressure * 100))% in use",
-            score: assessment.memoryStrained ? 0.5 : 1, weight: 20,
-            advice: assessment.memoryStrained ? "High RAM usage and growing swap have persisted for a minute." : nil,
-            fix: assessment.memoryStrained ? "Close unused heavy apps or tabs. High RAM use and growing swap have persisted for a minute." : ""
-        ))
+
+        // Swap, graded against installed RAM: a few hundred megabytes is normal housekeeping,
+        // swap the size of RAM means the Mac has been short of memory for a while.
         let swap = swapUsed()
         factors.append(HealthFactor(
             name: "Swap Used",
-            explanation: "RAM contents stored on disk. Existing swap can remain after a busy period, so its size alone does not prove the Mac is currently struggling.",
-            icon: "arrow.left.arrow.right", reading: swap == 0 ? "None" : formatBytes(swap),
-            score: assessment.memoryStrained ? 0.6 : 1, weight: 10, advice: nil, fix: ""
+            explanation: "Memory macOS moved onto the drive because RAM ran short. Reading it back is much slower than RAM, which is what makes switching apps feel sluggish. It drains when memory frees up or after a restart.",
+            icon: "arrow.left.arrow.right",
+            reading: swap == 0 ? "None" : "\(formatBytes(swap)) of \(Int((ram / gb).rounded())) GB RAM",
+            score: ramp(Double(swap), bad: ram, good: 0.5 * gb, inverted: true),
+            weight: 10,
+            advice: nil,
+            fix: Double(swap) > ram * 0.5
+                ? "Swap is over half your RAM. Restart to clear it, then keep fewer heavy apps open at once."
+                : "Keep fewer heavy apps open at once so macOS has less to page to disk."
         ))
+
+        // CPU, judged on the last minute rather than the instant, so a build or an export
+        // does not tank the score the moment it starts.
         factors.append(HealthFactor(
             name: "CPU Load",
-            explanation: "Current use across all cores. The health score changes only after high CPU use persists for a minute. Rendering, builds and games can cause expected high load.",
+            explanation: "Processor use across all cores, averaged over the last minute. Short spikes are normal. Load that stays high with nothing running on purpose usually means a stuck process or a background task.",
             icon: "cpu.fill",
-            reading: "\(Int(cpuLoad * 100))%" + (assessment.warmingUp ? " · observing" : ""),
-            score: assessment.sustainedCPU ? ramp(assessment.cpuAverage, bad: 1, good: 0.5, inverted: true) : 1,
+            reading: "\(Int(cpuLoad * 100))%" + (assessment.warmingUp ? " · observing" : " · \(Int(assessment.cpuAverage * 100))% avg"),
+            score: assessment.warmingUp ? 1 : ramp(assessment.cpuAverage, bad: 0.9, good: 0.45, inverted: true),
             weight: 10,
             advice: assessment.sustainedCPU ? "CPU use has stayed high for a minute." : nil,
-            fix: assessment.sustainedCPU ? "CPU use has stayed high for a minute. Check the top process; let it finish if you expect it to be busy." : ""
+            fix: "Something has kept the CPU busy for the last minute. Check the top process in the menu bar; quit it if you did not start it."
+        ))
+
+        let thermal = thermalReading()
+        factors.append(HealthFactor(
+            name: "Thermals",
+            explanation: "macOS's own thermal state. Nominal and Fair are normal. Serious and Critical mean the Mac is slowing itself down to cool off, which costs performance until it does.",
+            icon: "thermometer.medium",
+            reading: thermal.label,
+            score: thermal.score,
+            weight: 10,
+            advice: thermal.score < 0.5 ? "Your Mac is throttling to cool down." : nil,
+            fix: "Your Mac is running hot and slowing itself down. Close heavy apps and keep the vents and underside clear."
+        ))
+
+        // Uptime. Long stretches leave behind memory apps never returned and caches that only
+        // rebuild on a restart; it is a small weight because it is a hint, not a fault.
+        let days = daysSinceBoot()
+        factors.append(HealthFactor(
+            name: "Since Restart",
+            explanation: "Time since the last restart, including sleep. Over days, apps leak memory and swap builds up, and only a restart fully clears both.",
+            icon: "clock.arrow.circlepath",
+            reading: uptimeText(days),
+            score: ramp(days, bad: 21, good: 5, inverted: true),
+            weight: 8,
+            advice: days >= 14 ? "It has been \(Int(days)) days since a restart." : nil,
+            fix: "Restart when it suits you. It has been \(Int(days.rounded())) days, and a restart clears leaked memory and swap."
         ))
 
         let smart = smartStatus()
         factors.append(HealthFactor(
             name: "Drive Health",
-            explanation: "The drive's own SMART self-check. Verified means it has not reported internal faults. It is an early warning system rather than a guarantee: a drive can report Verified right up until it fails.",
+            explanation: "The drive's own SMART self-check. Verified means it has not reported internal faults. It is an early warning, not a guarantee: a drive can report Verified right up until it fails.",
             icon: "checkmark.shield.fill",
             reading: smart.label,
             score: smart.ok ? 1 : 0,
             weight: smart.label == "Verified" || !smart.ok ? 10 : 0,
             advice: smart.ok ? nil : "The drive is reporting problems. Back up now.",
-            fix: smart.ok ? "" : "The drive is reporting problems. Back up now — this is hardware, and cleaning will not fix it."
+            fix: smart.ok ? "" : "The drive is reporting problems. Back up now. This is hardware, and cleaning will not fix it."
         ))
 
         if let backgroundItems {
             factors.append(HealthFactor(
                 name: "Startup Items",
-                explanation: "Programs set to launch when you log in. Each one adds to how long booting takes and keeps running afterwards, whether or not you use it.",
+                explanation: "Apps and helpers set to launch at login. Each one adds to boot time and keeps using memory afterwards, whether or not you use it.",
                 icon: "power",
-                reading: "\(backgroundItems) running at login",
-                score: 1,
-                weight: 0,
-                advice: backgroundItems > 12 ? "Trim these in Performance to speed up boot." : nil,
-                fix: ""
+                reading: "\(backgroundItems) at login",
+                score: ramp(Double(backgroundItems), bad: 25, good: 6, inverted: true),
+                weight: 5,
+                advice: backgroundItems > 15 ? "Trim these in Performance to speed up boot." : nil,
+                fix: "Turn off login items you do not need in Performance."
             ))
         }
 
@@ -171,6 +212,30 @@ enum HealthMonitor {
         guard sysctl(&mib, 2, &boot, &size, nil, 0) == 0, boot.tv_sec > 0 else { return 0 }
         let bootDate = Date(timeIntervalSince1970: TimeInterval(boot.tv_sec))
         return Date().timeIntervalSince(bootDate) / 86_400
+    }
+
+    /// The kernel's memory pressure level, the same one Activity Monitor graphs.
+    static func memoryPressureLevel() -> (value: Double, label: String) {
+        var level: Int32 = 0
+        var size = MemoryLayout<Int32>.size
+        guard sysctlbyname("kern.memorystatus_vm_pressure_level", &level, &size, nil, 0) == 0 else {
+            return (0, "Normal")
+        }
+        switch level {
+        case 4:  return (1, "Critical")
+        case 2:  return (0.5, "Warning")
+        default: return (0, "Normal")
+        }
+    }
+
+    static func thermalReading() -> (score: Double, label: String) {
+        switch ProcessInfo.processInfo.thermalState {
+        case .nominal:  return (1, "Nominal")
+        case .fair:     return (0.85, "Fair")
+        case .serious:  return (0.35, "Serious · throttling")
+        case .critical: return (0, "Critical · throttling")
+        @unknown default: return (1, "Nominal")
+        }
     }
 
     static func swapUsed() -> Int64 {

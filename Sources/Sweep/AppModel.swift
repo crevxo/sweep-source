@@ -231,6 +231,15 @@ final class AppModel {
     var apps: [AppEntry] = []
     var spaceNodes: [SpaceNode] = []
     var spacePath: [URL] = [FileUtils.home]
+    /// Marked for removal, keyed by path. Kept apart from `spaceNodes` so marks survive
+    /// moving between folders; they used to vanish silently the moment you opened one.
+    var spaceMarked: [URL: SpaceNode] = [:]
+    /// Set while a folder is being measured in place. Opening a folder used to throw the
+    /// whole pane back to the scan screen; now only the map waits.
+    var spaceLoading: ScanTick?
+    /// Folders already measured this session, so going back up is instant.
+    @ObservationIgnored private var spaceCache: [URL: [SpaceNode]] = [:]
+    @ObservationIgnored private var spaceLoadTask: Task<Void, Never>?
 
     var states: [Section: ScanState] = [:]
     /// Invalidates late results when the user leaves a scan or starts another one.
@@ -259,7 +268,9 @@ final class AppModel {
     var health: HealthReport = HealthReport(factors: [])
 
     func refreshHealth() {
-        let assessment = healthTrend.record(cpu: stats.liveCPU, memory: stats.liveMemory, swap: HealthMonitor.swapUsed())
+        let assessment = healthTrend.record(cpu: stats.liveCPU, memory: stats.liveMemory,
+                                            pressure: HealthMonitor.memoryPressureLevel().value,
+                                            swap: HealthMonitor.swapUsed())
 
         // Hidden, the only job is keeping the one-minute history unbroken. Rebuilding the
         // report and republishing it would invalidate every observing view — which stay
@@ -322,6 +333,7 @@ final class AppModel {
     /// and the window belongs to that one tool. Back brings the sidebar, and the other
     /// tools, back.
     var isFocused: Bool {
+        if isCleaning { return true }
         if section == .activity { return false }
         if completion != nil { return true }
         if case .idle = currentState { return false }
@@ -361,7 +373,7 @@ final class AppModel {
     var selectedTotal: Int64 {
         switch section {
         case .spaceLens:
-            return spaceNodes.filter(\.selected).reduce(0) { $0 + $1.size }
+            return spaceMarked.values.reduce(0) { $0 + $1.size }
         case .applications:
             return apps.filter { selectedApps.contains($0.id) }.reduce(0) { $0 + $1.totalSize - (keepAppSettings ? $1.settingsSize : 0) }
         default:
@@ -405,7 +417,7 @@ final class AppModel {
     /// Login items weigh nothing on disk, so the Clean button keys off count, not bytes.
     var selectedCount: Int {
         switch section {
-        case .spaceLens:    return spaceNodes.filter(\.selected).count
+        case .spaceLens:    return spaceMarked.count
         case .applications: return selectedApps.count
         default:            return currentGroups.reduce(0) { $0 + $1.items.filter(\.selected).count }
         }
@@ -512,7 +524,8 @@ final class AppModel {
             case .spaceLens:
                 let found13 = await SpaceLensScanner.scan(directory, progress: report())
                 guard !Task.isCancelled, scanGeneration[target] == generation else { return }
-                spaceNodes = found13
+                spaceCache[directory] = found13
+                spaceNodes = withMarks(found13)
 
             case .activity:
                 break
@@ -536,8 +549,7 @@ final class AppModel {
         completion = nil
         selectedApps.removeAll()
         if section == .spaceLens {
-            spacePath = [FileUtils.home]
-            spaceNodes = []
+            resetSpaceLens()
         }
     }
 
@@ -556,8 +568,8 @@ final class AppModel {
             section = .applications
         } else {
             section = .spaceLens
+            resetSpaceLens()
             spacePath = [entry.folder]
-            spaceNodes = []
         }
         scan()
     }
@@ -565,27 +577,89 @@ final class AppModel {
     // MARK: - Space Lens navigation
 
     func descend(into node: SpaceNode) {
-        guard !isCleaning else { return }
-        guard node.isDirectory else { return }
+        guard !isCleaning, node.isDirectory else { return }
         spacePath.append(node.url)
-        spaceNodes = []
-        scan()
+        loadSpaceFolder()
     }
 
     func ascend(to index: Int) {
         guard !isCleaning else { return }
         guard index < spacePath.count - 1 else { return }
         spacePath = Array(spacePath.prefix(index + 1))
+        loadSpaceFolder()
+    }
+
+    /// Measures the current folder without leaving the results screen.
+    private func loadSpaceFolder() {
+        spaceLoadTask?.cancel()
+        let directory = spacePath.last ?? FileUtils.home
+        if let cached = spaceCache[directory] {
+            spaceLoading = nil
+            spaceNodes = withMarks(cached)
+            return
+        }
         spaceNodes = []
-        scan()
+        spaceLoading = ScanTick(label: "Measuring " + directory.lastPathComponent)
+        spaceLoadTask = Task { [weak self] in
+            let nodes = await SpaceLensScanner.scan(directory) { label, fraction in
+                Task { @MainActor in
+                    guard let self, self.spaceLoading != nil, self.spacePath.last == directory else { return }
+                    self.spaceLoading = ScanTick(label: label, fraction: fraction)
+                }
+            }
+            guard let self, !Task.isCancelled, self.spacePath.last == directory else { return }
+            self.spaceCache[directory] = nodes
+            self.spaceNodes = self.withMarks(nodes)
+            self.spaceLoading = nil
+        }
+    }
+
+    private func withMarks(_ nodes: [SpaceNode]) -> [SpaceNode] {
+        nodes.map { node in
+            var copy = node
+            copy.selected = spaceMarked[node.url] != nil
+            return copy
+        }
+    }
+
+    private func resetSpaceLens() {
+        spaceLoadTask?.cancel()
+        spaceLoading = nil
+        spacePath = [FileUtils.home]
+        spaceNodes = []
+        spaceMarked = [:]
+        spaceCache = [:]
+    }
+
+    /// The marked folder this path sits inside, if any. Marking both a folder and something
+    /// inside it would count the inner item twice and try to remove it twice.
+    func spaceMarkedAncestor(of url: URL) -> URL? {
+        let path = url.standardizedFileURL.path
+        return spaceMarked.keys.first { marked in
+            let base = marked.standardizedFileURL.path
+            return path != base && path.hasPrefix(base.hasSuffix("/") ? base : base + "/")
+        }
     }
 
     // MARK: - Selection
 
     func toggleSpaceNode(_ id: UUID) {
-        guard let index = spaceNodes.firstIndex(where: { $0.id == id }),
-              !SafetyList.isProtected(spaceNodes[index].url) else { return }
-        spaceNodes[index].selected.toggle()
+        guard let index = spaceNodes.firstIndex(where: { $0.id == id }) else { return }
+        let node = spaceNodes[index]
+        guard !SafetyList.isProtected(node.url), spaceMarkedAncestor(of: node.url) == nil else { return }
+        if spaceMarked[node.url] != nil {
+            spaceMarked[node.url] = nil
+        } else {
+            // Marking a folder absorbs anything already marked inside it.
+            let base = node.url.standardizedFileURL.path + "/"
+            for key in spaceMarked.keys where key.standardizedFileURL.path.hasPrefix(base) {
+                spaceMarked[key] = nil
+            }
+            var marked = node
+            marked.selected = true
+            spaceMarked[node.url] = marked
+        }
+        spaceNodes = withMarks(spaceNodes)
     }
 
     func toggleGroup(_ groupID: UUID, on: Bool) {
@@ -630,7 +704,7 @@ final class AppModel {
         let kind = activityKind
         let request = CleanupWorker.Request(
             groups: target == .applications || target == .spaceLens ? [] : currentGroups,
-            nodes: target == .spaceLens ? spaceNodes : [],
+            nodes: target == .spaceLens ? Array(spaceMarked.values) : [],
             apps: target == .applications ? apps : [],
             selectedApps: selectedApps,
             permanent: deletePermanently,
@@ -660,7 +734,13 @@ final class AppModel {
                 apps = result.apps
                 selectedApps = selectedApps.intersection(Set(apps.map(\.id)))
                 remainingAppFiles = result.groups
-            case .spaceLens: spaceNodes = result.nodes
+            case .spaceLens:
+                // Sizes changed under every folder measured so far, so nothing cached holds.
+                let kept = Set(result.nodes.map(\.url))
+                let removed = Set(spaceMarked.keys).subtracting(kept)
+                spaceMarked = [:]
+                spaceCache = [:]
+                spaceNodes = withMarks(spaceNodes.filter { !removed.contains($0.url) })
             default: currentGroups = result.groups
             }
             cleanupFailures = result.failures
