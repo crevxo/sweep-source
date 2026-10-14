@@ -125,17 +125,22 @@ private struct Treemap: View {
     var showList: () -> Void
     @State private var hovered: URL?
 
-    /// Past this many blocks the smallest ones are too thin to read or hit; the rest are
-    /// pooled into one block that opens the list.
-    private static let limit = 40
+    /// Every block has to be big enough to carry its name and size and be an easy target.
+    /// Anything that would come out smaller is pooled into one block that opens the list.
+    private static let minimumBlock: CGFloat = 120 * 68
+    private static let maximumBlocks = 14
 
     var body: some View {
         GeometryReader { geo in
-            let shown = Array(nodes.prefix(Self.limit))
-            let rest = nodes.dropFirst(Self.limit)
-            let restSize = rest.reduce(Int64(0)) { $0 + $1.size }
+            let area = max(1, geo.size.width * geo.size.height)
             let total = Double(nodes.reduce(Int64(0)) { $0 + $1.size })
-            let values = shown.map { Double($0.size) } + (restSize > 0 ? [Double(restSize)] : [])
+            let shown = Self.blocks(from: nodes, total: total, area: area)
+            let rest = nodes.dropFirst(shown.count)
+            let restSize = rest.reduce(Int64(0)) { $0 + $1.size }
+            // The pooled block is a doorway to the list rather than a measurement, so it is
+            // drawn at least big enough to read and hit even when its true share is tiny.
+            let restValue = max(Double(restSize), total * Double(Self.minimumBlock * 1.4 / area))
+            let values = shown.map { Double($0.size) } + (rest.isEmpty ? [] : [restValue])
             let rects = Squarify.layout(values, in: CGRect(origin: .zero, size: geo.size))
 
             ZStack(alignment: .topLeading) {
@@ -176,6 +181,24 @@ private struct Treemap: View {
         }
         .animation(.spring(response: 0.45, dampingFraction: 0.86), value: nodes.map(\.id))
         .animation(.easeOut(duration: 0.12), value: hovered)
+    }
+}
+
+extension Treemap {
+    /// The leading items that each earn a readable block, given what the pooled block needs.
+    static func blocks(from nodes: [SpaceNode], total: Double, area: CGFloat) -> [SpaceNode] {
+        guard total > 0 else { return [] }
+        // Leave room for the pooled block whenever anything is left out.
+        let usable = Double(area) - Double(minimumBlock) * 1.4
+        var shown: [SpaceNode] = []
+        for node in nodes.prefix(maximumBlocks) {
+            let blockArea = Double(node.size) / total * usable
+            guard blockArea >= Double(minimumBlock) else { break }
+            shown.append(node)
+        }
+        // A folder with only a few items has nothing worth pooling.
+        if nodes.count <= 3 { return nodes }
+        return shown
     }
 }
 
@@ -242,7 +265,7 @@ private struct MapTile: View {
 
     @ViewBuilder
     private func label(width w: CGFloat, height h: CGFloat) -> some View {
-        if w > 84 && h > 46 {
+        if w > 70 && h > 40 {
             VStack(alignment: .leading, spacing: 2) {
                 if w > 130 && h > 92 {
                     Image(systemName: isApp ? "app.fill" : (node.isDirectory ? "folder.fill" : "doc.fill"))
@@ -288,7 +311,7 @@ private struct OtherTile: View {
                 shape.strokeBorder(.white.opacity(0.22), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
                 if geo.size.width > 84 && geo.size.height > 40 {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("\(count) smaller items")
+                        Text(count == 1 ? "1 smaller item" : "\(count) smaller items")
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(.white.opacity(0.85))
                         Text(formatBytes(size))
