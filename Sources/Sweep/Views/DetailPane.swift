@@ -17,7 +17,7 @@ struct DetailPane: View {
             }
 
             ZStack {
-                if model.isCleaning {
+                if model.cleaningSection != nil {
                     // Cleaning takes the whole pane in the scan's own layout, so pressing
                     // Clean feels like the second half of the scan rather than a dialog.
                     ScanningView(tick: cleaningTick, heroShape: heroShape, mode: .cleaning)
@@ -49,7 +49,7 @@ struct DetailPane: View {
         // is most of what makes the change feel smooth rather than switched.
         .animation(.spring(response: 0.45, dampingFraction: 0.85), value: model.currentState)
         .animation(.spring(response: 0.45, dampingFraction: 0.85), value: model.completion)
-        .animation(.spring(response: 0.45, dampingFraction: 0.85), value: model.isCleaning)
+        .animation(.spring(response: 0.45, dampingFraction: 0.85), value: model.cleaningSection)
         .animation(.easeInOut(duration: 0.3), value: model.hasFullDiskAccess)
         .animation(.spring(response: 0.4, dampingFraction: 0.88), value: model.section)
         .task { model.refreshDiskNumbers() }
@@ -392,7 +392,7 @@ struct ScanningView: View {
         case .scanning: return "Looking through your Mac"
         case .cleaning:
             if model.cleanupStopRequested { return "Stopping" }
-            return model.section == .applications ? "Uninstalling" : "Cleaning up your Mac"
+            return model.cleaningSection == .applications ? "Uninstalling" : "Cleaning up your Mac"
         }
     }
 
@@ -408,6 +408,11 @@ struct ScanningView: View {
                      icon: "stop.fill") { model.stopCleanup() }
                     .disabled(model.cleanupStopRequested)
                     .opacity(model.cleanupStopRequested ? 0.55 : 1)
+            } else {
+                Label("System files finish in one go, so this can't be stopped part way",
+                      systemImage: "lock.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.55))
             }
         }
     }
@@ -432,6 +437,12 @@ struct ScanningView: View {
 struct CompletionView: View {
     @Environment(AppModel.self) private var model
     let summary: CleanupSummary
+
+    private var headlineCaption: String {
+        if summary.pendingInTrash <= 0 { return "freed" }
+        if summary.pendingInTrash >= summary.freed { return "moved to Trash" }
+        return "cleaned up · \(formatBytes(summary.pendingInTrash)) of it in the Trash"
+    }
 
     @State private var landed = false
     @State private var emptying = false
@@ -462,20 +473,18 @@ struct CompletionView: View {
             }
             .scaleEffect(landed ? 1 : 0.85)
 
-            Text(formatBytes(max(0, summary.freed - summary.pendingInTrash)))
+            // The headline is what was cleaned, Trash included. Leading with "0 KB freed" after
+            // moving gigabytes to the Trash read as a failure; the subtitle says where it went,
+            // and the card below handles getting the space back.
+            Text(formatBytes(summary.freed))
                 .font(.system(size: 64, weight: .bold))
                 .foregroundStyle(.white)
                 .padding(.top, 28)
 
-            Text("freed now")
+            Text(headlineCaption)
                 .font(.system(size: 17))
                 .foregroundStyle(.white.opacity(0.72))
                 .padding(.top, 2)
-
-            if summary.pendingInTrash > 0 {
-                Text("\(formatBytes(summary.pendingInTrash)) moved to Trash — space is freed when emptied")
-                    .font(.system(size: 12)).foregroundStyle(.white.opacity(0.6))
-            }
 
             Text(summary.detail)
                 .font(.system(size: 14))

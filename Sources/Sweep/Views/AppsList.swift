@@ -57,6 +57,7 @@ struct AppsList: View {
                         AppRow(app: app, biggest: model.apps.first?.totalSize ?? 1)
                     }
                 }
+                .glassGroup()
                 .padding(.horizontal, 30)
                 .padding(.bottom, 18)
             }

@@ -142,7 +142,9 @@ enum HealthMonitor {
             explanation: "Processor use across all cores, averaged over the last minute. Short spikes are normal. Load that stays high with nothing running on purpose usually means a stuck process or a background task.",
             icon: "cpu.fill",
             reading: "\(Int(cpuLoad * 100))%" + (assessment.warmingUp ? " · observing" : " · \(Int(assessment.cpuAverage * 100))% avg"),
-            score: assessment.warmingUp ? 1 : ramp(assessment.cpuAverage, bad: 0.9, good: 0.45, inverted: true),
+            // Full marks up to 70%: video, busy tabs and indexing all sit around half load
+            // for minutes at a time, and none of that is worth telling anyone to quit.
+            score: assessment.warmingUp ? 1 : ramp(assessment.cpuAverage, bad: 0.95, good: 0.7, inverted: true),
             weight: 10,
             advice: assessment.sustainedCPU ? "CPU use has stayed high for a minute." : nil,
             fix: "Something has kept the CPU busy for the last minute. Check the top process in the menu bar; quit it if you did not start it."
@@ -231,7 +233,7 @@ enum HealthMonitor {
     static func thermalReading() -> (score: Double, label: String) {
         switch ProcessInfo.processInfo.thermalState {
         case .nominal:  return (1, "Nominal")
-        case .fair:     return (0.85, "Fair")
+        case .fair:     return (1, "Fair")
         case .serious:  return (0.35, "Serious · throttling")
         case .critical: return (0, "Critical · throttling")
         @unknown default: return (1, "Nominal")

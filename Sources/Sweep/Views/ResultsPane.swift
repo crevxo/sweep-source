@@ -131,6 +131,7 @@ private struct GroupsList: View {
                     SystemJunkPanel()
                 }
             }
+            .glassGroup()
             .padding(.horizontal, 30)
             .padding(.bottom, 18)
         }

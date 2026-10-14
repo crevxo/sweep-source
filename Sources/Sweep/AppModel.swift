@@ -192,13 +192,17 @@ final class AppModel {
     func cleanSystemJunk() {
         guard !isCleaning, scanningSection == nil, restoringEntry == nil else { return }
         isCleaning = true
+        cleaningSection = section
         cleanupProgress = CleanupProgress(name: "Removing system files")
         // Finding 2: only the ticked categories are passed through, so the script cannot
         // remove something the user was never shown.
         let categories = Array(systemJunkSelected)
         systemJunkStatus = .working
         Task {
-            defer { isCleaning = false }
+            defer {
+                isCleaning = false
+                cleaningSection = nil
+            }
             do {
                 let entries = try await PrivilegedHelper.clean(keys: categories)
                 var result = CleanupWorker.Result()
@@ -251,6 +255,10 @@ final class AppModel {
     /// main actor and expose one shared state so every button stays responsive and disabled.
     var isEmptyingTrash = false
     var isCleaning = false
+    /// The tool whose results are being cleaned, which is what the working screen takes over
+    /// for. Nil for the Trash: emptying it shows its own progress where it was started, and
+    /// should not replace whatever tool happens to be open.
+    var cleaningSection: Section?
     var cleanupFailures: [String] = []
     var cleanupProgress = CleanupProgress()
     var cleanupStop: ScanWork.Cancellation?
@@ -333,7 +341,7 @@ final class AppModel {
     /// and the window belongs to that one tool. Back brings the sidebar, and the other
     /// tools, back.
     var isFocused: Bool {
-        if isCleaning { return true }
+        if cleaningSection != nil { return true }
         if section == .activity { return false }
         if completion != nil { return true }
         if case .idle = currentState { return false }
@@ -556,6 +564,13 @@ final class AppModel {
     func rescanCurrentSection() {
         guard !isCleaning else { return }
         scanTask?.cancel()
+        if section == .spaceLens {
+            // A rescan means the disk may have changed, so every folder measured so far is
+            // suspect, not just the one on screen.
+            spaceLoadTask?.cancel()
+            spaceLoading = nil
+            spaceCache = [:]
+        }
         scanGeneration[section] = UUID()
         states[section] = .idle
         selectedApps.removeAll()
@@ -691,6 +706,7 @@ final class AppModel {
     func clean(includingSystemFiles: Bool = false) {
         guard !isCleaning, !isEmptyingTrash, scanningSection == nil else { return }
         isCleaning = true
+        cleaningSection = section
         cleanupFailures = []
         cleanupProgress = CleanupProgress()
         cleanupStopRequested = false
@@ -736,11 +752,12 @@ final class AppModel {
                 remainingAppFiles = result.groups
             case .spaceLens:
                 // Sizes changed under every folder measured so far, so nothing cached holds.
-                let kept = Set(result.nodes.map(\.url))
-                let removed = Set(spaceMarked.keys).subtracting(kept)
+                // Sizes changed under every folder measured so far, including folders on
+                // screen that held something marked further down, so the current folder is
+                // measured again rather than patched.
                 spaceMarked = [:]
                 spaceCache = [:]
-                spaceNodes = withMarks(spaceNodes.filter { !removed.contains($0.url) })
+                loadSpaceFolder()
             default: currentGroups = result.groups
             }
             cleanupFailures = result.failures
@@ -782,6 +799,7 @@ final class AppModel {
                 pendingInTrash: result.trashed
             )
             isCleaning = false
+            cleaningSection = nil
             cleanupStop = nil
         }
     }
@@ -900,8 +918,8 @@ final class AppModel {
         if survivor != .performance { performanceGroups = [] }
         if survivor != .smartCare { smartGroups = [] }
         if survivor != .spaceLens {
-            spaceNodes = []
-            spacePath = [FileUtils.home]
+            // Marks and measured sizes too: whatever another tool removed is gone from both.
+            resetSpaceLens()
         }
         selectedApps.removeAll()
     }

@@ -65,6 +65,7 @@ struct CleanupHistoryView: View {
                         .padding(16).glassCard(13)
                     }
                 }
+                .glassGroup()
             }
         }
         .padding(26).foregroundStyle(.white)

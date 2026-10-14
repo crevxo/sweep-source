@@ -16,6 +16,7 @@ struct SpaceLensList: View {
                         SpaceRow(node: node, biggest: model.spaceNodes.first?.size ?? 1)
                     }
                 }
+                .glassGroup()
                 .padding(.horizontal, 30)
                 .padding(.bottom, 18)
             }

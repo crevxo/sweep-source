@@ -181,6 +181,17 @@ extension View {
     func glassCard(_ radius: CGFloat = 14) -> some View {
         modifier(GlassCard(cornerRadius: radius))
     }
+
+    /// For long lists of glass rows. Without a container every row is its own glass layer
+    /// sampling the backdrop separately; inside one they render as a single pass.
+    @ViewBuilder
+    func glassGroup(spacing: CGFloat = 8) -> some View {
+        if #available(macOS 26.0, *) {
+            GlassEffectContainer(spacing: spacing) { self }
+        } else {
+            self
+        }
+    }
 }
 
 func formatBytes(_ bytes: Int64) -> String {
