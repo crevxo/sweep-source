@@ -6,7 +6,9 @@ import AppKit
 /// see what it is; double-click a folder to go into it, the same as Finder.
 struct SpaceLensView: View {
     @Environment(AppModel.self) private var model
-    @AppStorage("sweep.spaceLens.mode") private var mode = Mode.map
+    /// Not remembered: Space Lens always opens on the map. Switching to the list, or the
+    /// "smaller items" block that switches for you, lasts until you leave.
+    @State private var mode = Mode.map
     @State private var focused: URL?
 
     enum Mode: String { case map, list }
