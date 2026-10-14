@@ -69,8 +69,27 @@ final class MemoryMonitor {
     var enabled: Bool {
         didSet {
             UserDefaults.standard.set(enabled, forKey: Self.enabledKey)
-            enabled ? start() : stop()
+            updateTimer()
         }
+    }
+
+    /// The low-memory suggestion, separate from the per-app threshold so either can be
+    /// turned off without losing the other.
+    var suggestsWhenLow: Bool = UserDefaults.standard.object(forKey: "sweep.memory.suggestWhenLow") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(suggestsWhenLow, forKey: "sweep.memory.suggestWhenLow")
+            updateTimer()
+        }
+    }
+
+    /// Off by default: a browser is usually where everything else happens.
+    var suggestsBrowsers: Bool = UserDefaults.standard.bool(forKey: "sweep.memory.suggestBrowsers") {
+        didSet { UserDefaults.standard.set(suggestsBrowsers, forKey: "sweep.memory.suggestBrowsers") }
+    }
+
+    /// The app list feeds both warnings, so it keeps refreshing while either is on.
+    private func updateTimer() {
+        enabled || suggestsWhenLow ? start() : stop()
     }
 
     /// Alert threshold in gigabytes.
@@ -104,7 +123,7 @@ final class MemoryMonitor {
             snoozes = raw
         }
 
-        if enabled { start() }
+        if enabled || suggestsWhenLow { start() }
 
         // When each app was last brought to the front. Only apps left alone for a while are
         // worth suggesting; "not frontmost this second" also matched the browser you switch
@@ -246,14 +265,14 @@ final class MemoryMonitor {
     /// adding up rather than one giant, so this names the biggest app you are not using right
     /// now and offers to quit it.
     func considerPressureWarning() {
-        guard enabled, hasBaseline else { return }
+        guard suggestsWhenLow, hasBaseline else { return }
         if let last = lastPressureWarning, Date().timeIntervalSince(last) < pressureQuietPeriod { return }
         let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
         let me = ProcessInfo.processInfo.processIdentifier
         // Nothing qualifying means no card: silence beats suggesting the app you live in.
         guard let target = latestHogs.first(where: {
             $0.id != front && $0.id != me && $0.bytes >= 400 * 1024 * 1024 && !isSnoozed($0.name)
-                && !isBrowser($0) && isIdle($0)
+                && (suggestsBrowsers || !isBrowser($0)) && isIdle($0)
         }) else { return }
         lastPressureWarning = Date()
         lastWarned[target.id] = Date()

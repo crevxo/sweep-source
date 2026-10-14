@@ -400,8 +400,27 @@ private struct MemoryCard: View {
 
                 Divider().overlay(.white.opacity(0.10))
 
+                Toggle(isOn: $memory.suggestsWhenLow) {
+                    Text("When memory runs short, suggest quitting an app I'm not using")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(.white.opacity(0.85))
+                }
+                .toggleStyle(.switch)
+                .tint(model.section.accent)
+
+                Toggle(isOn: $memory.suggestsBrowsers) {
+                    Text("Include browsers")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(.white.opacity(0.85))
+                }
+                .toggleStyle(.switch)
+                .tint(model.section.accent)
+                .padding(.leading, 18)
+                .disabled(!model.memory.suggestsWhenLow)
+                .opacity(model.memory.suggestsWhenLow ? 1 : 0.4)
+
                 Toggle(isOn: $memory.enabled) {
-                    Text("Warn me when memory runs short, or an app passes")
+                    Text("Warn me when an app passes")
                         .font(.system(size: 12.5))
                         .foregroundStyle(.white.opacity(0.85))
                 }
