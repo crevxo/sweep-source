@@ -105,6 +105,44 @@ final class MemoryMonitor {
         }
 
         if enabled { start() }
+
+        // When each app was last brought to the front. Only apps left alone for a while are
+        // worth suggesting; "not frontmost this second" also matched the browser you switch
+        // to every few minutes.
+        // Unknown history counts as recent: right after launch, an app Sweep has not seen
+        // activated yet may well be the one you were just using.
+        for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular {
+            lastActive[app.processIdentifier] = Date()
+        }
+        activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+            let pid = app.processIdentifier
+            MainActor.assumeIsolated { self?.lastActive[pid] = Date() }
+        }
+    }
+
+    @ObservationIgnored private var activationObserver: NSObjectProtocol?
+    @ObservationIgnored private var lastActive: [pid_t: Date] = [:]
+    /// How long an app must have gone unused before Sweep will suggest quitting it.
+    private let idleBeforeSuggesting: TimeInterval = 30 * 60
+
+    /// Every app that can open web pages. Browsers are where everything else happens, so
+    /// suggesting one be quit is never useful advice, however much memory it holds.
+    private static let browserURLs: Set<URL> = Set(
+        NSWorkspace.shared.urlsForApplications(toOpen: URL(string: "https://example.com")!)
+            .map(\.standardizedFileURL)
+    )
+
+    private func isBrowser(_ hog: MemoryHog) -> Bool {
+        guard let url = hog.bundleURL?.standardizedFileURL else { return false }
+        return Self.browserURLs.contains(url)
+    }
+
+    private func isIdle(_ hog: MemoryHog) -> Bool {
+        guard let last = lastActive[hog.id] else { return true }
+        return Date().timeIntervalSince(last) >= idleBeforeSuggesting
     }
 
     // MARK: - Ignoring
@@ -212,8 +250,10 @@ final class MemoryMonitor {
         if let last = lastPressureWarning, Date().timeIntervalSince(last) < pressureQuietPeriod { return }
         let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
         let me = ProcessInfo.processInfo.processIdentifier
+        // Nothing qualifying means no card: silence beats suggesting the app you live in.
         guard let target = latestHogs.first(where: {
             $0.id != front && $0.id != me && $0.bytes >= 400 * 1024 * 1024 && !isSnoozed($0.name)
+                && !isBrowser($0) && isIdle($0)
         }) else { return }
         lastPressureWarning = Date()
         lastWarned[target.id] = Date()

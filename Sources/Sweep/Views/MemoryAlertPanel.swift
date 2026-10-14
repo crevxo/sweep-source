@@ -126,7 +126,7 @@ private struct MemoryAlertView: View {
                 Text(isManual
                      ? "It is holding \(formatBytes(hog.bytes)), more than anything else open. It will ask you to save any unsaved work first."
                      : isPressure
-                     ? "\(hog.name) is holding \(formatBytes(hog.bytes)) and is not the app you are using. Quitting it is the fastest way to get memory back."
+                     ? "\(hog.name) is holding \(formatBytes(hog.bytes)) and has not been used in over half an hour. Quitting it is the fastest way to get memory back."
                      : "\(formatBytes(hog.bytes)) right now. Quitting it will free that up.")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.white.opacity(0.68))
