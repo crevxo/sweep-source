@@ -88,8 +88,9 @@ final class MemoryMonitor {
     }
 
     /// The app list feeds both warnings, so it keeps refreshing while either is on.
+    /// The list on screen needs it too, even with both warnings off.
     private func updateTimer() {
-        enabled || suggestsWhenLow ? start() : stop()
+        enabled || suggestsWhenLow || isForeground ? start() : stop()
     }
 
     /// Alert threshold in gigabytes.
@@ -231,7 +232,8 @@ final class MemoryMonitor {
     /// either way; the published list is only updated when there is something to show it on,
     /// since publishing invalidates views that stay alive behind closed windows.
     @ObservationIgnored var isForeground = false {
-        didSet { if isForeground, !oldValue { refresh() } }
+        // start() refreshes immediately, so opening a window also gives fresh numbers.
+        didSet { if isForeground != oldValue { updateTimer() } }
     }
     @ObservationIgnored private var latestHogs: [MemoryHog] = []
 
@@ -267,16 +269,23 @@ final class MemoryMonitor {
     func considerPressureWarning() {
         guard suggestsWhenLow, hasBaseline else { return }
         if let last = lastPressureWarning, Date().timeIntervalSince(last) < pressureQuietPeriod { return }
-        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        let me = ProcessInfo.processInfo.processIdentifier
         // Nothing qualifying means no card: silence beats suggesting the app you live in.
-        guard let target = latestHogs.first(where: {
-            $0.id != front && $0.id != me && $0.bytes >= 400 * 1024 * 1024 && !isSnoozed($0.name)
-                && (suggestsBrowsers || !isBrowser($0)) && isIdle($0)
-        }) else { return }
+        guard let target = idleCandidate() else { return }
         lastPressureWarning = Date()
         lastWarned[target.id] = Date()
         MemoryAlertPanel.shared.show(hog: target, reason: .pressure)
+    }
+
+    /// The biggest app worth suggesting you quit: not in front, not Sweep, a real amount of
+    /// memory, not muted, not a browser unless allowed, and unused for half an hour. The one
+    /// rule behind every "quit this" suggestion, so none of them can disagree.
+    func idleCandidate() -> MemoryHog? {
+        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let me = ProcessInfo.processInfo.processIdentifier
+        return latestHogs.first {
+            $0.id != front && $0.id != me && $0.bytes >= 400 * 1024 * 1024 && !isSnoozed($0.name)
+                && (suggestsBrowsers || !isBrowser($0)) && isIdle($0)
+        }
     }
 
     private func considerWarning() {

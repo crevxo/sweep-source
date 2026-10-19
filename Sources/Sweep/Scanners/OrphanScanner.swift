@@ -122,13 +122,21 @@ enum OrphanScanner {
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
 
-        guard (try? process.run()) != nil else { return [] }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-
-        return String(decoding: data, as: UTF8.self)
-            .split(separator: "\n")
-            .map { URL(fileURLWithPath: String($0)) }
+        var found: [URL] = []
+        if (try? process.run()) != nil {
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            found = String(decoding: data, as: UTF8.self).split(separator: "\n").map { URL(fileURLWithPath: String($0)) }
+        }
+        // Spotlight can come back empty without an error (indexing off, rebuilding, or
+        // filtered), and then every app would look uninstalled. The usual folders are listed
+        // directly as well, so the answer never rests on Spotlight alone.
+        let roots = ["/Applications", "/Applications/Utilities", "/System/Applications",
+                     FileUtils.home.appending(path: "Applications").path]
+        for root in roots {
+            found += FileUtils.children(of: URL(fileURLWithPath: root)).filter { $0.pathExtension == "app" }
+        }
+        return Array(Set(found.map(\.standardizedFileURL)))
     }
 
     private static func installedBundleIdentifiers(in appPaths: [URL]) -> Set<String> {

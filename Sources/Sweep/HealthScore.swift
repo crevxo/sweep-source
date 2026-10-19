@@ -15,14 +15,10 @@ struct HealthFactor: Identifiable {
     var score: Double
     /// How much this factor counts toward the total.
     var weight: Double
-    /// Shown when the factor is dragging the score down.
-    var advice: String?
     /// What would raise this factor, written so it is actionable even when the factor is
-    /// merely short of perfect. Unlike `advice` this is not gated on a threshold, so the
+    /// merely short of perfect. It is not gated on a threshold, so the
     /// card always has something concrete to offer instead of going blank.
     var fix: String = ""
-
-    var isProblem: Bool { score < 0.6 }
 }
 
 /// A composite picture of how the Mac is doing — disk is only one part of it.
@@ -58,11 +54,6 @@ struct HealthReport {
         }
     }
 
-    /// The factors actually hurting the score, worst first.
-    var problems: [HealthFactor] {
-        factors.filter(\.isProblem).sorted { $0.score < $1.score }
-    }
-
     /// What the user can actually do, worst factor first. Capped at three so the card stays
     /// a short list of next steps rather than a chore chart. Factors with no real headroom
     /// are left out, so a genuinely healthy Mac returns nothing rather than busywork.
@@ -96,7 +87,6 @@ enum HealthMonitor {
             reading: "\(formatBytes(freeSpace)) free · \(Int(freeFraction * 100))%",
             score: storageScore,
             weight: 25,
-            advice: freeFraction < 0.15 ? "Run Smart Care. macOS needs free space for swap and updates." : nil,
             fix: freeFraction < 0.12
                 ? "Free up space now: run Smart Care, then go through My Clutter for big files you no longer need."
                 : "Run Smart Care to clear caches and leftovers. Aim to keep a quarter of the drive free."
@@ -113,7 +103,6 @@ enum HealthMonitor {
             reading: "\(level.label) · \(Int(memoryPressure * 100))% used",
             score: max(0, 1 - pressure * 0.85),
             weight: 20,
-            advice: pressure >= 0.5 ? "macOS is under memory pressure." : nil,
             fix: pressure >= 0.75
                 ? "Memory is critical. Quit the biggest apps in Memory Watch, or save your work and restart."
                 : "Close apps and browser tabs you are not using. Memory Watch shows which ones hold the most."
@@ -129,7 +118,6 @@ enum HealthMonitor {
             reading: swap == 0 ? "None" : "\(formatBytes(swap)) of \(Int((ram / gb).rounded())) GB RAM",
             score: ramp(Double(swap), bad: ram, good: 0.5 * gb, inverted: true),
             weight: 10,
-            advice: nil,
             fix: Double(swap) > ram * 0.5
                 ? "Swap is over half your RAM. Restart to clear it, then keep fewer heavy apps open at once."
                 : "Keep fewer heavy apps open at once so macOS has less to page to disk."
@@ -146,7 +134,6 @@ enum HealthMonitor {
             // for minutes at a time, and none of that is worth telling anyone to quit.
             score: assessment.warmingUp ? 1 : ramp(assessment.cpuAverage, bad: 0.95, good: 0.7, inverted: true),
             weight: 10,
-            advice: assessment.sustainedCPU ? "CPU use has stayed high for a minute." : nil,
             fix: "Something has kept the CPU busy for the last minute. Check the top process in the menu bar; quit it if you did not start it."
         ))
 
@@ -158,7 +145,6 @@ enum HealthMonitor {
             reading: thermal.label,
             score: thermal.score,
             weight: 10,
-            advice: thermal.score < 0.5 ? "Your Mac is throttling to cool down." : nil,
             fix: "Your Mac is running hot and slowing itself down. Close heavy apps and keep the vents and underside clear."
         ))
 
@@ -172,7 +158,6 @@ enum HealthMonitor {
             reading: uptimeText(days),
             score: ramp(days, bad: 21, good: 5, inverted: true),
             weight: 8,
-            advice: days >= 14 ? "It has been \(Int(days)) days since a restart." : nil,
             fix: "Restart when it suits you. It has been \(Int(days.rounded())) days, and a restart clears leaked memory and swap."
         ))
 
@@ -184,7 +169,6 @@ enum HealthMonitor {
             reading: smart.label,
             score: smart.ok ? 1 : 0,
             weight: smart.label == "Verified" || !smart.ok ? 10 : 0,
-            advice: smart.ok ? nil : "The drive is reporting problems. Back up now.",
             fix: smart.ok ? "" : "The drive is reporting problems. Back up now. This is hardware, and cleaning will not fix it."
         ))
 
@@ -196,7 +180,6 @@ enum HealthMonitor {
                 reading: "\(backgroundItems) at login",
                 score: ramp(Double(backgroundItems), bad: 25, good: 6, inverted: true),
                 weight: 5,
-                advice: backgroundItems > 15 ? "Trim these in Performance to speed up boot." : nil,
                 fix: "Turn off login items you do not need in Performance."
             ))
         }

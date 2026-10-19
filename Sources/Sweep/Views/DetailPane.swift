@@ -290,7 +290,6 @@ struct ScanningView: View {
     let tick: ScanTick
     var heroShape: Namespace.ID
     var mode: Mode = .scanning
-    @State private var spin = false
     /// Same reasoning as HeroArt: a scan running behind another app should not be paying
     /// for animation frames nobody is watching.
     @Environment(\.controlActiveState) private var activeState
@@ -384,7 +383,6 @@ struct ScanningView: View {
 
             Spacer()
         }
-        .onAppear { spin = true }
     }
 
     private var title: String {

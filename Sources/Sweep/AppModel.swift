@@ -210,49 +210,6 @@ final class AppModel {
         }
     }
 
-    func cleanSystemJunk() {
-        guard !isCleaning, scanningSection == nil, restoringEntry == nil else { return }
-        isCleaning = true
-        cleaningSection = section
-        cleanupProgress = CleanupProgress(name: "Removing system files")
-        // Finding 2: only the ticked categories are passed through, so the script cannot
-        // remove something the user was never shown.
-        let categories = Array(systemJunkSelected)
-        systemJunkStatus = .working
-        Task {
-            defer {
-                isCleaning = false
-                cleaningSection = nil
-            }
-            do {
-                let entries = try await PrivilegedHelper.clean(keys: categories)
-                var result = CleanupWorker.Result()
-                result.entries = entries
-                result.bytes = entries.filter { $0.status == .erased }.reduce(0) { $0 + $1.bytes }
-                result.removed = entries.filter { $0.status == .erased }.count
-                result.failures = entries.filter { $0.status == .failed }.map { $0.name }
-                cleanupFailures = result.failures
-                systemJunk = []
-                systemJunkSelected = []
-                systemJunkStatus = .done
-                refreshDiskNumbers()
-                Sound.cleanComplete()
-                // System Junk lives outside the user-level locations in Smart Care's
-                // results. Invalidating here used to erase `smartGroups` while leaving the
-                // scan marked done, so the user landed on an empty result and had to run the
-                // entire Smart Care scan again.
-                storage.updated = nil
-                activity.add(result, kind: "System Junk")
-                // Keep the existing results page visible. This is an action inside the
-                // System Junk card, not a separate full cleanup flow; the card's `.done`
-                // state supplies the success confirmation in place.
-            } catch PrivilegedHelper.Failure.cancelled {
-                systemJunkStatus = .cancelled
-            } catch {
-                systemJunkStatus = .failed(String(describing: error))
-            }
-        }
-    }
     var apps: [AppEntry] = []
     var spaceNodes: [SpaceNode] = []
     var spacePath: [URL] = [FileUtils.home]

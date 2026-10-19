@@ -1,4 +1,5 @@
 import XCTest
+import CryptoKit
 import AppKit
 @testable import Sweep
 
@@ -286,7 +287,7 @@ final class SafetyRegressionTests: XCTestCase {
     func testHealthRequiresSustainedLoadAndGrowingSwap() {
         var normal = HealthTrend()
         for time in stride(from: 0.0, through: 60.0, by: 2) {
-            let assessment = normal.record(cpu: time == 60 ? 1 : 0.1, memory: 0.95,
+            let assessment = normal.record(cpu: time == 60 ? 1 : 0.1, memory: 0.95, pressure: 0,
                 swap: 16 * 1024 * 1024 * 1024, at: time)
             XCTAssertFalse(assessment.sustainedCPU)
             XCTAssertFalse(assessment.memoryStrained)
@@ -294,11 +295,11 @@ final class SafetyRegressionTests: XCTestCase {
         var busy = HealthTrend()
         var assessment = HealthAssessment()
         for time in stride(from: 0.0, through: 60.0, by: 2) {
-            assessment = busy.record(cpu: 0.95, memory: 0.95, swap: Int64(time) * 2 * 1024 * 1024, at: time)
+            assessment = busy.record(cpu: 0.95, memory: 0.95, pressure: 0, swap: Int64(time) * 2 * 1024 * 1024, at: time)
         }
         XCTAssertTrue(assessment.sustainedCPU)
         XCTAssertTrue(assessment.memoryStrained)
-        XCTAssertTrue(busy.record(cpu: 0.1, memory: 0.5, swap: 0, at: 120).warmingUp)
+        XCTAssertTrue(busy.record(cpu: 0.1, memory: 0.5, pressure: 0, swap: 0, at: 120).warmingUp)
     }
 
     func testSimilarPhotosRequireSelection() throws {
@@ -356,5 +357,15 @@ final class SafetyRegressionTests: XCTestCase {
         XCTAssertEqual(removed.0, 0)
         XCTAssertEqual(PrivilegedHelper.parseRemovalLog(removed.1).first?.status, .erased)
         XCTAssertFalse(FileUtils.exists(trace))
+    }
+
+    /// The app refuses to run the root script unless it matches the compiled-in fingerprint.
+    /// Editing the script without rebuilding the fingerprint would quietly disable System Junk.
+    func testPrivilegedScriptMatchesItsFingerprint() throws {
+        let script = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "Resources/sweep-privileged.sh")
+        let digest = SHA256.hash(data: try Data(contentsOf: script)).map { String(format: "%02x", $0) }.joined()
+        XCTAssertEqual(digest, privilegedScriptSHA256, "Run ./build.sh to refresh the fingerprint.")
     }
 }

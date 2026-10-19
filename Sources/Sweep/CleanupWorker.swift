@@ -35,7 +35,14 @@ enum CleanupWorker {
             + request.groups.flatMap(\.items).filter(\.selected).reduce(0) { $0 + 1 + $1.extraURLs.count })
         func remove(_ url: URL, permanently: Bool, appBundle: Bool = false) -> Bool {
             let path = url.standardizedFileURL.path
-            if completed.contains(where: { path == $0 || path.hasPrefix($0 + "/") }) { return true }
+            // Already gone with a removed parent. Walking up the path is a handful of set
+            // lookups; checking against every removed path made big cleans quadratic.
+            var ancestor = path
+            while !ancestor.isEmpty {
+                if completed.contains(ancestor) { return true }
+                guard let slash = ancestor.lastIndex(of: "/") else { break }
+                ancestor = String(ancestor[..<slash])
+            }
             if request.stop?.isCancelled == true {
                 result.stopped = true
                 result.entries.append(CleanupEntry(originalPath: path, status: .skipped, message: "Stopped before removing this item."))

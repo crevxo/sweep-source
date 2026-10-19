@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 /// Runs the one privileged operation Sweep has, via an admin prompt.
 ///
@@ -150,13 +151,21 @@ enum PrivilegedHelper {
     /// Synchronous on purpose: draining two pipes needs a blocking wait, which does not
     /// belong in an async context. The caller hops onto a detached task instead.
     private static func runSync(_ operation: String, arguments: [String]) throws -> String {
-        guard let script = scriptURL else { throw Failure.scriptMissing }
+        guard let script = scriptURL, let source = try? Data(contentsOf: script) else { throw Failure.scriptMissing }
+        // The bundle is writable by any program running as the user, so the script is checked
+        // against the fingerprint compiled into the app, and the checked bytes themselves are
+        // what root runs. Running the file by path would leave a gap to swap it after the check.
+        let digest = SHA256.hash(data: source).map { String(format: "%02x", $0) }.joined()
+        guard digest == privilegedScriptSHA256 else {
+            throw Failure.failed("Sweep's system helper does not match this build, so it was not run. Reinstall Sweep.")
+        }
+        let scriptText = String(decoding: source, as: UTF8.self)
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        // Every word is either our own bundle path or one of a fixed set of literals —
+        // Every word is the verified script, a fixed literal, or a validated identifier —
         // never anything the user typed — and each is single-quoted for the shell.
-        let words = ([script.path, operation] + arguments)
+        let words = (["/bin/sh", "-c", scriptText, "sweep-privileged", operation] + arguments)
             .map { "'" + $0.replacingOccurrences(of: "'", with: "'\\''") + "'" }
             .joined(separator: " ")
         // Keep partial removal logs even if the script exits with an error.

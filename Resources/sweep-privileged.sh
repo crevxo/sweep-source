@@ -6,7 +6,6 @@
 # delete something arbitrary. Every target below is hardcoded here.
 #
 #   measure  print "key=<kilobytes>" for each target
-#   plan     print exactly what clean would remove, without removing it
 #   clean       remove only the categories named after it
 #   app-traces  list system-level files belonging to the given bundle identifiers
 #   app-clean   remove them
@@ -52,6 +51,14 @@ sum_kb() {
         total=$((total + size))
     done
     echo "$total"
+}
+
+# A path read from a line is only trusted if it sits directly inside the expected folder.
+# File names may contain line breaks, which would otherwise split one name into a second,
+# arbitrary path for root to delete.
+direct_child_of() {
+    case "$2" in *"/../"*|*"/.."|*"/./"*) return 1 ;; esac
+    [ "$(dirname -- "$2")" = "$1" ] && { [ -e "$2" ] || [ -L "$2" ]; }
 }
 
 # Report only completed removals; encode paths so punctuation cannot corrupt the log.
@@ -105,13 +112,6 @@ case "${1:-}" in
         echo "snapshots=$(snapshot_list | wc -l | tr -d ' ')"
         exit 0
         ;;
-    plan)
-        children "$SYS_CACHES"
-        children "$SYS_LOGS"
-        rotated_logs
-        snapshot_list
-        exit 0
-        ;;
     clean)
         shift
         [ "$#" -gt 0 ] || { echo "clean needs at least one category" >&2; exit 64; }
@@ -129,18 +129,23 @@ case "${1:-}" in
                 caches)
                     children "$SYS_CACHES" | while IFS= read -r item; do
                         [ -n "$item" ] || continue
+                        direct_child_of "$SYS_CACHES" "$item" || continue
                         remove_logged "$item" || exit 1
                     done
                     ;;
                 logs)
                     children "$SYS_LOGS" | while IFS= read -r item; do
                         [ -n "$item" ] || continue
+                        direct_child_of "$SYS_LOGS" "$item" || continue
                         remove_logged "$item" || exit 1
                     done
                     ;;
                 rotated)
                     rotated_logs | while IFS= read -r item; do
                         [ -n "$item" ] || continue
+                        case "$item" in "$VAR_LOG"/*) ;; *) continue ;; esac
+                        case "$item" in *"/../"*|*"/./"*) continue ;; esac
+                        [ -f "$item" ] || continue
                         remove_logged "$item" || exit 1
                     done
                     ;;
@@ -150,6 +155,7 @@ case "${1:-}" in
                     if [ -d "$DOC_VERSIONS" ]; then
                         children "$DOC_VERSIONS" | while IFS= read -r item; do
                             [ -n "$item" ] || continue
+                            direct_child_of "$DOC_VERSIONS" "$item" || continue
                             remove_logged "$item" || exit 1
                         done
                     fi
@@ -195,7 +201,7 @@ case "${1:-}" in
         exit 0
         ;;
     *)
-        echo "usage: sweep-privileged.sh measure|plan|clean|app-traces|app-clean" >&2
+        echo "usage: sweep-privileged.sh measure|clean|app-traces|app-clean" >&2
         exit 64
         ;;
 esac

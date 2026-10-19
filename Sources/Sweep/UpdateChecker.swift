@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Security
 
 /// Checks GitHub Releases for a newer build, and swaps the app over if the user asks.
 ///
@@ -142,6 +143,9 @@ final class UpdateChecker {
         guard isWellFormed(app) else {
             throw Failure(message: "The downloaded app looks incomplete.")
         }
+        guard isSignedLikeThisApp(app) else {
+            throw Failure(message: "The download is not signed the way Sweep is, so it was not installed.")
+        }
         return app
     }
 
@@ -164,6 +168,23 @@ final class UpdateChecker {
 
     /// A bundle is only worth swapping in if it has the parts that make it launchable and
     /// actually claims to be Sweep.
+    /// The download must satisfy this running app's own designated requirement, which pins
+    /// it to the same signing certificate. Quarantine is cleared during the swap, so without
+    /// this anyone able to publish a release could install whatever they liked.
+    private static func isSignedLikeThisApp(_ app: URL) -> Bool {
+        var me: SecCode?
+        var meStatic: SecStaticCode?
+        var requirement: SecRequirement?
+        var downloaded: SecStaticCode?
+        guard SecCodeCopySelf([], &me) == errSecSuccess, let me,
+              SecCodeCopyStaticCode(me, [], &meStatic) == errSecSuccess, let meStatic,
+              SecCodeCopyDesignatedRequirement(meStatic, [], &requirement) == errSecSuccess, let requirement,
+              SecStaticCodeCreateWithPath(app as CFURL, [], &downloaded) == errSecSuccess, let downloaded
+        else { return false }
+        let flags = SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSCheckNestedCode | kSecCSStrictValidate)
+        return SecStaticCodeCheckValidity(downloaded, flags, requirement) == errSecSuccess
+    }
+
     private static func isWellFormed(_ app: URL) -> Bool {
         let fileManager = FileManager.default
         let infoPlist = app.appending(path: "Contents/Info.plist")

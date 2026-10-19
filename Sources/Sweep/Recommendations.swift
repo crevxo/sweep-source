@@ -65,14 +65,14 @@ enum Recommendations {
             ))
         }
 
-        if model.healthAssessment.memoryStrained, let hog = model.memory.hogs.first {
+        if model.healthAssessment.memoryStrained, let hog = model.memory.idleCandidate() {
             list.append(Recommendation(
                 title: "Memory strain has persisted",
                 detail: "\(hog.name) alone is holding \(formatBytes(hog.bytes)).",
                 icon: "memorychip.fill",
                 tint: Color(hex: 0xFF7A3D),
-                actionLabel: "Review Apps",
-                action: { $0.reviewBiggestMemoryUser() }
+                actionLabel: "Quit \(hog.name)…",
+                action: { _ in MemoryAlertPanel.shared.show(hog: hog, manual: true) }
             ))
         }
 
