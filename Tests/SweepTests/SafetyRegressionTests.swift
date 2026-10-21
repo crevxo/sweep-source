@@ -8,7 +8,7 @@ final class SafetyRegressionTests: XCTestCase {
     private var exclusions: [String] = []
 
     override func setUpWithError() throws {
-        directory = FileUtils.home.appendingPathComponent(".sweep-test-" + UUID().uuidString)
+        directory = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent(".sweep-test-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         exclusions = SafetyList.userProtectedPaths
     }
@@ -16,6 +16,12 @@ final class SafetyRegressionTests: XCTestCase {
     override func tearDownWithError() throws {
         SafetyList.userProtectedPaths = exclusions
         if let directory { try FileManager.default.removeItem(at: directory) }
+    }
+
+    private func run(_ request: CleanupWorker.Request) -> CleanupWorker.Result {
+        var request = request
+        request.trashHome = directory
+        return CleanupWorker.run(request)
     }
 
     private func file(_ name: String, bytes: Data = Data(repeating: 42, count: 4096)) throws -> URL {
@@ -64,7 +70,7 @@ final class SafetyRegressionTests: XCTestCase {
     func testParentContainingVaultIsNotRemoved() throws {
         let vault = try file("data/Bitwarden/vault")
         let parent = directory.appendingPathComponent("data")
-        let result = CleanupWorker.run(.init(nodes: [SpaceNode(name: "data", url: parent,
+        let result = run(.init(nodes: [SpaceNode(name: "data", url: parent,
             size: 4096, isDirectory: true, selected: true)], permanent: true))
         XCTAssertEqual(result.removed, 0)
         XCTAssertEqual(result.bytes, 0)
@@ -79,7 +85,7 @@ final class SafetyRegressionTests: XCTestCase {
         let expected = FileUtils.size(of: good)
         let group = ScanGroup(name: "Mixed", icon: "folder", items: [ScanItem(name: "Mixed",
             url: good, size: expected * 2, selected: true, extraURLs: [protected])])
-        let result = CleanupWorker.run(.init(groups: [group], permanent: true))
+        let result = run(.init(groups: [group], permanent: true))
         XCTAssertFalse(FileUtils.exists(good), result.failures.joined(separator: "; "))
         XCTAssertTrue(FileUtils.exists(protected))
         XCTAssertEqual(result.bytes, expected)
@@ -103,7 +109,7 @@ final class SafetyRegressionTests: XCTestCase {
         var entry = AppEntry(name: "Example", url: url, bundleID: "com.apple.fixture",
             version: nil, summary: nil, size: FileUtils.size(of: url), lastUsed: nil)
         entry.leftovers = [support]
-        let result = CleanupWorker.run(.init(apps: [entry], selectedApps: [entry.id], permanent: true))
+        let result = run(.init(apps: [entry], selectedApps: [entry.id], permanent: true))
         XCTAssertEqual(result.apps.count, 1)
         XCTAssertEqual(result.bytes, 0)
         XCTAssertEqual(result.removed, 0)
@@ -120,7 +126,7 @@ final class SafetyRegressionTests: XCTestCase {
         var entry = AppEntry(name: "Example", url: url, bundleID: "org.sweep.fixture",
             version: nil, summary: nil, size: size, lastUsed: nil)
         entry.leftovers = [support]
-        let result = CleanupWorker.run(.init(apps: [entry], selectedApps: [entry.id], permanent: true))
+        let result = run(.init(apps: [entry], selectedApps: [entry.id], permanent: true))
         XCTAssertFalse(FileUtils.exists(url))
         XCTAssertTrue(FileUtils.exists(support))
         XCTAssertEqual(result.bytes, size)
@@ -182,7 +188,7 @@ final class SafetyRegressionTests: XCTestCase {
         let second = try file("second")
         let stop = ScanWork.Cancellation()
         let items = [first, second].map { ScanItem(name: $0.lastPathComponent, url: $0, size: 4096, selected: true) }
-        let result = CleanupWorker.run(.init(groups: [ScanGroup(name: "Files", icon: "doc", items: items)],
+        let result = run(.init(groups: [ScanGroup(name: "Files", icon: "doc", items: items)],
             permanent: true, stop: stop, progress: { if $0.completed == 1 { stop.cancel() } }))
         XCTAssertFalse(FileUtils.exists(first))
         XCTAssertTrue(FileUtils.exists(second))
@@ -197,7 +203,7 @@ final class SafetyRegressionTests: XCTestCase {
         var entry = AppEntry(name: "Example", url: bundle, bundleID: "org.sweep.fixture",
             version: nil, summary: nil, size: FileUtils.size(of: bundle), lastUsed: nil)
         entry.leftovers = [settings, cache]
-        let result = CleanupWorker.run(.init(apps: [entry], selectedApps: [entry.id], permanent: true, keepSettings: true))
+        let result = run(.init(apps: [entry], selectedApps: [entry.id], permanent: true, keepSettings: true))
         XCTAssertFalse(FileUtils.exists(bundle))
         XCTAssertFalse(FileUtils.exists(cache))
         XCTAssertTrue(FileUtils.exists(settings))
@@ -237,11 +243,12 @@ final class SafetyRegressionTests: XCTestCase {
         XCTAssertFalse(FileUtils.displayPath(alternate).contains("//"))
     }
 
-    func testHistoryDoesNotCountTrashTwice() throws {
+    @MainActor
+    func testHistoryDoesNotCountTrashTwice() async throws {
         let suite = "org.sweep.history-test." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let store = ActivityStore(defaults: defaults)
+        let store = ActivityStore(defaults: defaults, historyDirectory: directory.appendingPathComponent("history"))
         let identity = FileIdentity(device: 1, inode: 42)
         let entry = CleanupEntry(originalPath: "/example/file", trashPath: "/example/.Trash/file",
             identity: identity, bytes: 4096, status: .trashed)
@@ -250,19 +257,22 @@ final class SafetyRegressionTests: XCTestCase {
         moved.trashed = 4096
         moved.removed = 1
         moved.entries = [entry]
-        store.add(moved, kind: "Personal Files")
+        await store.add(moved, kind: "Personal Files")
         XCTAssertEqual(store.lifetimeBytes, 0)
         XCTAssertEqual(store.pendingTrashBytes, 4096)
         var erased = CleanupWorker.Result()
         erased.bytes = 4096
         erased.removed = 1
         erased.entries = [CleanupEntry(originalPath: "/example/.Trash/file", identity: identity, bytes: 4096, status: .erased)]
-        store.add(erased, kind: "Trash")
+        await store.add(erased, kind: "Trash")
         XCTAssertEqual(store.lifetimeBytes, 4096)
         XCTAssertEqual(store.pendingTrashBytes, 0)
+        await store.loadDetails(store.records[1].id)
         XCTAssertFalse(store.records[1].entries![0].canRestore)
         XCTAssertEqual(store.byKind().first?.kind, "Trash")
-        XCTAssertEqual(ActivityStore(defaults: defaults).lifetimeBytes, 4096)
+        let reloaded = ActivityStore(defaults: defaults, historyDirectory: directory.appendingPathComponent("history"))
+        await reloaded.ready()
+        XCTAssertEqual(reloaded.lifetimeBytes, 4096)
     }
 
     func testRemovalLogRejectsMalformedValuesAndPreservesPaths() {
@@ -328,10 +338,12 @@ final class SafetyRegressionTests: XCTestCase {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/bin/sh")
             process.arguments = [script.path, operation, "org.sweep.fixture"]
+            var environment = environment ?? ProcessInfo.processInfo.environment
+            environment["TMPDIR"] = directory.path
             process.environment = environment
             let pipe = Pipe()
             process.standardOutput = pipe
-            process.standardError = FileHandle.nullDevice
+            process.standardError = pipe
             try process.run()
             let output = pipe.fileHandleForReading.readDataToEndOfFile()
             process.waitUntilExit()
@@ -352,9 +364,15 @@ final class SafetyRegressionTests: XCTestCase {
         let failed = try run("app-clean", environment: environment)
         XCTAssertNotEqual(failed.0, 0)
         XCTAssertEqual(PrivilegedHelper.parseRemovalLog(failed.1).first?.status, .failed)
-        XCTAssertTrue(FileUtils.exists(trace))
+        let failureLine = try XCTUnwrap(failed.1.split(separator: "\n").first { $0.hasPrefix("failed=") })
+        let recoveryField = try XCTUnwrap(failureLine.split(separator: "|").last)
+        let recoveryData = try XCTUnwrap(Data(base64Encoded: String(recoveryField)))
+        let recoveryPath = try XCTUnwrap(String(data: recoveryData, encoding: .utf8))
+        let recovery = URL(fileURLWithPath: recoveryPath)
+        XCTAssertEqual(try Data(contentsOf: recovery.appendingPathComponent("data")), Data(repeating: 42, count: 4096))
+        try FileManager.default.moveItem(at: recovery, to: trace.deletingLastPathComponent())
         let removed = try run("app-clean")
-        XCTAssertEqual(removed.0, 0)
+        XCTAssertEqual(removed.0, 0, removed.1)
         XCTAssertEqual(PrivilegedHelper.parseRemovalLog(removed.1).first?.status, .erased)
         XCTAssertFalse(FileUtils.exists(trace))
     }

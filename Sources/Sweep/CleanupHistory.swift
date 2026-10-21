@@ -1,7 +1,7 @@
 import Foundation
 import Darwin
 
-struct FileIdentity: Codable, Equatable {
+struct FileIdentity: Codable, Hashable {
     var device: Int32
     var inode: UInt64
 
@@ -45,8 +45,7 @@ struct CleanupEntry: Codable, Identifiable, Equatable {
         guard FileIdentity.read(destination) == nil else {
             throw RestoreFailure("A file already exists at the original location. Nothing was replaced.")
         }
-        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
-        try FileManager.default.moveItem(at: source, to: destination)
+        try SafeFileOperations.restore(source: source, destination: destination, identity: identity)
     }
 }
 

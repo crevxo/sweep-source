@@ -1,0 +1,380 @@
+import XCTest
+import AppKit
+@testable import Sweep
+
+final class AuditRegressionTests: XCTestCase {
+    private var directory: URL!
+    private var exclusions: [String] = []
+
+    override func setUpWithError() throws {
+        directory = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent(".audit-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        exclusions = SafetyList.userProtectedPaths
+    }
+
+    override func tearDownWithError() throws {
+        SafetyList.userProtectedPaths = exclusions
+        if let directory { try FileManager.default.removeItem(at: directory) }
+    }
+
+    @discardableResult
+    private func file(_ name: String, text: String = "original") throws -> URL {
+        let url = directory.appendingPathComponent(name)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: url)
+        return url
+    }
+
+    private func run(_ request: CleanupWorker.Request) -> CleanupWorker.Result {
+        var request = request
+        request.trashHome = directory
+        return CleanupWorker.run(request)
+    }
+
+    func testRedirectedTrashRefusesEnumerationAndRemoval() throws {
+        let important = try file("home/Documents/important")
+        let home = important.deletingLastPathComponent().deletingLastPathComponent()
+        let trash = home.appendingPathComponent(".Trash")
+        try FileManager.default.createSymbolicLink(at: trash, withDestinationURL: important.deletingLastPathComponent())
+        XCTAssertThrowsError(try SafeFileOperations.trashItems(home: home))
+        let alias = trash.appendingPathComponent("important")
+        let item = ScanItem(name: "important", url: alias, size: 8, selected: true, permanentDelete: true)
+        var request = CleanupWorker.Request(groups: [ScanGroup(name: "Trash", icon: "trash", items: [item])], permanent: true)
+        request.trashHome = home
+        XCTAssertEqual(CleanupWorker.run(request).removed, 0)
+        XCTAssertEqual(try String(contentsOf: important), "original")
+    }
+
+    func testChangedDuplicateAndReplacementAreKept() throws {
+        let a = try file("a")
+        let b = try file("b")
+        let hash = try XCTUnwrap(DuplicateScanner.fingerprint(a))
+        let items = [ScanItem(name: "a", url: a, size: 8, selected: false, isKeeper: true, duplicateFingerprint: hash),
+                     ScanItem(name: "b", url: b, size: 8, selected: true, duplicateFingerprint: hash)]
+        try Data("unique new work".utf8).write(to: b)
+        let result = run(.init(groups: [ScanGroup(name: "Copies", icon: "doc", items: items, duplicateKind: .exact)], permanent: true))
+        XCTAssertEqual(result.removed, 0)
+        XCTAssertTrue(FileUtils.exists(a))
+        XCTAssertEqual(try String(contentsOf: b), "unique new work")
+        let item = ScanItem(name: "b", url: b, size: 8, selected: true)
+        try FileManager.default.removeItem(at: b)
+        try Data("replacement".utf8).write(to: b)
+        XCTAssertEqual(run(.init(groups: [ScanGroup(name: "Files", icon: "doc", items: [item])], permanent: true)).removed, 0)
+        XCTAssertEqual(try String(contentsOf: b), "replacement")
+    }
+
+    func testDeletionUsesHeldParentAfterAncestorReplacement() throws {
+        let source = try file("source/item")
+        let victim = try file("victim/item", text: "keep")
+        let snapshot = try XCTUnwrap(FileSnapshot.read(source))
+        let movedParent = directory.appendingPathComponent("moved-source")
+        _ = try SafeFileOperations.remove(source, expected: snapshot, permanently: true, trashHome: directory, afterOpening: {
+            try FileManager.default.moveItem(at: source.deletingLastPathComponent(), to: movedParent)
+            try FileManager.default.createSymbolicLink(at: source.deletingLastPathComponent(), withDestinationURL: victim.deletingLastPathComponent())
+        }, validate: { _ in })
+        XCTAssertEqual(try String(contentsOf: victim), "keep")
+        XCTAssertFalse(FileUtils.exists(movedParent.appendingPathComponent("item")))
+    }
+
+    func testStagedProtectionFailureRollsBackWithoutErasing() throws {
+        let source = try file("source/item")
+        let snapshot = try XCTUnwrap(FileSnapshot.read(source))
+        XCTAssertThrowsError(try SafeFileOperations.remove(source, expected: snapshot, permanently: true, trashHome: directory) { _ in
+            throw RestoreFailure("New protected content was found.")
+        })
+        XCTAssertEqual(try String(contentsOf: source), "original")
+    }
+
+    func testFolderChangeAfterInspectionIsKept() throws {
+        let original = try file("source/folder/original")
+        let folder = original.deletingLastPathComponent()
+        let snapshot = try XCTUnwrap(FileSnapshot.read(folder))
+        var inspections = 0
+        XCTAssertThrowsError(try SafeFileOperations.remove(folder, expected: snapshot, permanently: true, trashHome: directory) { staged in
+            inspections += 1
+            if inspections == 2 { try Data("new work".utf8).write(to: staged.appendingPathComponent("new")) }
+        })
+        XCTAssertEqual(try String(contentsOf: original), "original")
+        XCTAssertEqual(try String(contentsOf: folder.appendingPathComponent("new")), "new work")
+    }
+
+    func testTrashAndRestorePreserveRecordedIdentity() throws {
+        let source = try file("source/item")
+        let item = ScanItem(name: "item", url: source, size: 8, selected: true)
+        let result = run(.init(groups: [ScanGroup(name: "Files", icon: "doc", items: [item])]))
+        let entry = try XCTUnwrap(result.entries.first)
+        XCTAssertEqual(entry.status, .trashed)
+        XCTAssertFalse(FileUtils.exists(source))
+        XCTAssertEqual(FileIdentity.read(URL(fileURLWithPath: try XCTUnwrap(entry.trashPath))), entry.identity)
+        try entry.restore()
+        XCTAssertEqual(try String(contentsOf: source), "original")
+    }
+
+    func testRestoreRefusesNewDestinationAndChangedParents() throws {
+        let source = try file("trash/item")
+        let identity = try XCTUnwrap(FileIdentity.read(source))
+        let destination = directory.appendingPathComponent("restore/item")
+        XCTAssertThrowsError(try SafeFileOperations.restore(source: source, destination: destination, identity: identity, afterOpening: {
+            try Data("newer work".utf8).write(to: destination)
+        }))
+        XCTAssertEqual(try String(contentsOf: destination), "newer work")
+        XCTAssertTrue(FileUtils.exists(source))
+        try FileManager.default.removeItem(at: destination)
+        let victim = try file("victim/keep")
+        XCTAssertThrowsError(try SafeFileOperations.restore(source: source, destination: destination, identity: identity, afterOpening: {
+            try FileManager.default.moveItem(at: destination.deletingLastPathComponent(), to: self.directory.appendingPathComponent("old-restore"))
+            try FileManager.default.createSymbolicLink(at: destination.deletingLastPathComponent(), withDestinationURL: victim.deletingLastPathComponent())
+        }))
+        XCTAssertTrue(FileUtils.exists(source))
+        XCTAssertFalse(FileUtils.exists(victim.deletingLastPathComponent().appendingPathComponent("item")))
+    }
+
+    func testRestoreRefusesReplacementAfterIdentityCheck() throws {
+        let source = try file("trash/item")
+        let identity = try XCTUnwrap(FileIdentity.read(source))
+        let destination = directory.appendingPathComponent("restore/item")
+        XCTAssertThrowsError(try SafeFileOperations.restore(source: source, destination: destination, identity: identity, afterOpening: {
+            try FileManager.default.moveItem(at: source, to: self.directory.appendingPathComponent("original"))
+            try Data("another file".utf8).write(to: source)
+        }))
+        XCTAssertEqual(try String(contentsOf: source), "another file")
+        XCTAssertFalse(FileUtils.exists(destination))
+    }
+
+    func testOfflineMediaCannotEnterGeneralCacheRule() throws {
+        for name in ["com.apple.podcasts", "com.apple.TV"] {
+            XCTAssertFalse(JunkScanner.isGeneralCache(directory.appendingPathComponent(name)))
+        }
+        XCTAssertTrue(JunkScanner.isGeneralCache(directory.appendingPathComponent("org.example.cache")))
+        XCTAssertFalse(try XCTUnwrap(JunkScanner.rules.first { $0.name == "Offline Media" }).onByDefault)
+    }
+
+    func testSharedAppClaimsIncludeNestedAppsAndFailClosed() throws {
+        let root = directory.appendingPathComponent("Applications")
+        let app = try file("Applications/Tools/Other.app/Contents/Info.plist")
+        let inventory = AppScanner.installedApps(roots: [root])
+        XCTAssertTrue(inventory.complete)
+        XCTAssertTrue(inventory.urls.contains(app.deletingLastPathComponent().deletingLastPathComponent()))
+        let shared = try file("support/shared/data").deletingLastPathComponent()
+        let claims = AppScanner.sharedPaths([shared], otherClaims: PathIndex([shared.appendingPathComponent("data")]), inventoryComplete: true)
+        XCTAssertEqual(claims, [shared])
+        XCTAssertEqual(AppScanner.sharedPaths([shared], otherClaims: PathIndex([]), inventoryComplete: false), [shared])
+        let plist = try PropertyListSerialization.data(fromPropertyList: ["CFBundleIdentifier": "org.sweep.other"], format: .xml, options: 0)
+        try plist.write(to: app)
+        XCTAssertEqual(AppScanner.unclaimedIdentifiers(["org.sweep.other", "org.sweep.absent"], inventory: inventory), ["org.sweep.absent"])
+        XCTAssertTrue(AppScanner.unclaimedIdentifiers(["org.sweep.absent"], inventory: .init(urls: [], complete: false)).isEmpty)
+    }
+
+    func testMixedPermanentWordingNeverPromisesRecovery() {
+        let message = CleanupWording.message(kind: .mixed, permanent: true, permanentBytes: 4096, everyCopy: true, applications: false)
+        XCTAssertTrue(message.contains("All selected files"))
+        XCTAssertTrue(message.contains("cannot be recovered"))
+        XCTAssertTrue(message.contains("Every copy"))
+        XCTAssertFalse(message.contains("stays recoverable"))
+        XCTAssertTrue(CleanupWording.message(kind: .disable, permanent: true, permanentBytes: 0, everyCopy: false, applications: false).contains("permanently erased"))
+    }
+
+    func testCommaLoginItemsRoundTripWithoutInventedNames() throws {
+        let names = ["Backup, Daily", "Backup", "Quotes \" and \\ and\nnewlines"]
+        XCTAssertEqual(PerformanceScanner.parseLoginItemNames(try JSONEncoder().encode(names)), names)
+        XCTAssertTrue(PerformanceScanner.parseLoginItemNames(Data("not JSON".utf8)).isEmpty)
+        let plist = try PropertyListSerialization.data(fromPropertyList: ["Label": "org.sweep.actual-job"], format: .xml, options: 0)
+        XCTAssertEqual(PerformanceScanner.agentLabel(plist), "org.sweep.actual-job")
+        XCTAssertNil(PerformanceScanner.agentLabel(Data("not a plist".utf8)))
+    }
+
+    func testMailDownloadsAreDistinctFromProtectedMail() {
+        XCTAssertTrue(SafetyList.isProtected(FileUtils.home.appending(path: "Library/Mail/account/file")))
+        XCTAssertFalse(SafetyList.isProtected(FileUtils.home.appending(path: "Library/Mail Downloads/attachment.pdf")))
+        XCTAssertFalse(SafetyList.isProtected(FileUtils.home.appending(path: "Library/Containers/com.apple.mail/Data/Library/Mail Downloads/attachment.pdf")))
+    }
+
+    func testCaseOnlyPolicyAndUnicodeEquivalentExclusions() throws {
+        let mail = directory.appendingPathComponent("library/mail/data")
+        XCTAssertTrue(SafetyList.isProtected(mail))
+        let composed = try file("caf\u{00e9}/data")
+        SafetyList.userProtectedPaths = [composed.path.precomposedStringWithCanonicalMapping]
+        XCTAssertTrue(SafetyList.isProtected(URL(fileURLWithPath: composed.path.decomposedStringWithCanonicalMapping)))
+    }
+
+    func testOverlappingGroupsCountEachPathOnce() throws {
+        let installer = try file("Installer.dmg")
+        let groups = (0..<3).map { index in ScanGroup(name: "Rule \(index)", icon: "doc", items: [ScanItem(name: "Installer", url: installer, size: 4096, selected: true)]) }
+        let unique = ScanResults.unique(groups)
+        XCTAssertEqual(unique.flatMap(\.items).count, 1)
+        XCTAssertEqual(unique.reduce(0) { $0 + $1.selectedTotal }, 4096)
+        let repeated = ScanItem(name: "Installer", url: installer, size: 8192, selected: true, extraURLs: [installer])
+        let row = ScanResults.unique([ScanGroup(name: "Rule", icon: "doc", items: [repeated])])
+        XCTAssertEqual(row[0].items[0].extraURLs, [])
+        XCTAssertEqual(row[0].items[0].size, FileUtils.size(of: installer))
+    }
+
+    func testUpdaterRejectsDowngradeAndMislabeledAsset() {
+        XCTAssertTrue(UpdateChecker.acceptsDownloadedVersion("1.10", advertised: "v1.10", current: "1.9"))
+        XCTAssertFalse(UpdateChecker.acceptsDownloadedVersion("1.8", advertised: "v2.0", current: "1.9"))
+        XCTAssertFalse(UpdateChecker.acceptsDownloadedVersion("2.1", advertised: "v2.0", current: "1.9"))
+        XCTAssertFalse(UpdateChecker.acceptsDownloadedVersion("1.9", advertised: "v1.9", current: "1.9"))
+    }
+
+    func testUpdaterRollbackPreservesConcurrentInstallation() throws {
+        let old = try file("installed/Sweep.app/original")
+        let target = old.deletingLastPathComponent()
+        let new = try file("download/Sweep.app/new").deletingLastPathComponent()
+        let expected = try XCTUnwrap(FileSnapshot.read(target))
+        XCTAssertThrowsError(try UpdateInstaller.swap(newApp: new, target: target, expected: expected,
+            validate: { _ in }, launch: { _ in XCTFail("A conflicting installation must not launch") }, afterBackup: {
+                try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+                try Data("another installation".utf8).write(to: target.appendingPathComponent("foreign"))
+            }))
+        XCTAssertEqual(try String(contentsOf: target.appendingPathComponent("foreign")), "another installation")
+        let parent = target.deletingLastPathComponent()
+        let transactions = try FileManager.default.contentsOfDirectory(at: parent, includingPropertiesForKeys: nil).filter { $0.lastPathComponent.hasPrefix(".sweep-") && $0.lastPathComponent != ".sweep-update.lock" }
+        XCTAssertEqual(transactions.count, 1)
+        XCTAssertEqual(try String(contentsOf: transactions[0].appending(path: "previous.app/original")), "original")
+    }
+
+    func testUpdaterRollsBackItsOwnFailedLaunch() throws {
+        let old = try file("installed/Sweep.app/original")
+        let target = old.deletingLastPathComponent()
+        let new = try file("download/Sweep.app/new").deletingLastPathComponent()
+        XCTAssertThrowsError(try UpdateInstaller.swap(newApp: new, target: target, expected: XCTUnwrap(FileSnapshot.read(target)),
+            validate: { _ in }, launch: { _ in throw RestoreFailure("Launch failed") }))
+        XCTAssertEqual(try String(contentsOf: target.appendingPathComponent("original")), "original")
+    }
+
+    func testUpdaterRollbackKeepsForeignReplacementAfterSwap() throws {
+        let target = try file("installed/Sweep.app/original").deletingLastPathComponent()
+        let new = try file("download/Sweep.app/new").deletingLastPathComponent()
+        let displaced = directory.appendingPathComponent("displaced.app")
+        var validations = 0
+        XCTAssertThrowsError(try UpdateInstaller.swap(newApp: new, target: target, expected: XCTUnwrap(FileSnapshot.read(target)), validate: { url in
+            validations += 1
+            if validations == 2 {
+                try FileManager.default.moveItem(at: url, to: displaced)
+                try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+                try Data("foreign installation".utf8).write(to: url.appendingPathComponent("foreign"))
+                throw RestoreFailure("Another installation arrived.")
+            }
+        }, launch: { _ in XCTFail("The foreign app must not be launched") }))
+        XCTAssertEqual(try String(contentsOf: target.appendingPathComponent("foreign")), "foreign installation")
+        XCTAssertEqual(try String(contentsOf: displaced.appendingPathComponent("new")), "original")
+        let parent = try DirectoryHandle(target.deletingLastPathComponent())
+        let backups = try parent.names().filter { $0.hasPrefix(".sweep-") && $0 != ".sweep-update.lock" }
+        XCTAssertEqual(backups.count, 1)
+        XCTAssertEqual(try String(contentsOf: parent.url.appending(path: backups[0] + "/previous.app/original")), "original")
+    }
+
+    @MainActor
+    func testUpdaterRefusesWhileAnotherOperationIsActive() {
+        let updater = UpdateChecker()
+        updater.available = .init(version: "2.0", downloadURL: URL(string: "https://example.invalid/update.zip")!)
+        updater.canInstall = { false }
+        updater.install()
+        XCTAssertEqual(updater.stage, .idle)
+    }
+
+    func testPrivateScratchCleanupIncludesNestedArchives() throws {
+        let archive = try file("scratch/update.zip")
+        _ = try file("scratch/wrapper/Sweep.app/data")
+        let scratch = archive.deletingLastPathComponent()
+        try SafeFileOperations.discardPrivateDirectory(scratch, identity: XCTUnwrap(FileIdentity.read(scratch)))
+        XCTAssertFalse(FileUtils.exists(scratch))
+    }
+
+    private func isolatedHelper() throws -> URL {
+        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Resources/sweep-privileged.sh")
+        let text = try String(contentsOf: source)
+            .replacingOccurrences(of: "/Library/", with: directory.path + "/Library/")
+            .replacingOccurrences(of: "/private/var/", with: directory.path + "/private/var/")
+            .replacingOccurrences(of: "/.DocumentRevisions-V100", with: directory.path + "/versions")
+        return try file("helper.sh", text: text)
+    }
+
+    private func helper(_ script: URL, _ arguments: [String]) throws -> (Int32, String) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/bash")
+        process.arguments = [script.path] + arguments
+        var environment = ProcessInfo.processInfo.environment
+        let temporary = directory.appendingPathComponent("temporary")
+        try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
+        environment["TMPDIR"] = temporary.path
+        process.environment = environment
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return (process.terminationStatus, String(decoding: data, as: UTF8.self))
+    }
+
+    func testArchivedLogNewlinesCannotInjectActiveLog() throws {
+        let script = try isolatedHelper()
+        let active = try file("private/var/log/install.log", text: "active log")
+        let crafted = try file("private/var/log/vendor/bait\n/private/var/log/install.log\npayload.gz")
+        let outside = try file("outside/important.gz")
+        try FileManager.default.createSymbolicLink(at: directory.appending(path: "private/var/log/link"), withDestinationURL: outside.deletingLastPathComponent())
+        let result = try helper(script, ["clean", "rotated"])
+        XCTAssertEqual(result.0, 0, result.1)
+        XCTAssertEqual(try String(contentsOf: active), "active log")
+        XCTAssertTrue(FileUtils.exists(outside))
+        XCTAssertFalse(FileUtils.exists(crafted))
+    }
+
+    func testPrivilegedExclusionsIncludeTrailingNewlineNames() throws {
+        let script = try isolatedHelper()
+        let protected = try file("Library/Caches/keep\n")
+        let removable = try file("Library/Caches/remove")
+        let exclusion = "--exclude=" + Data(protected.path.utf8).base64EncodedString()
+        let result = try helper(script, ["clean", "caches", exclusion])
+        XCTAssertEqual(result.0, 0, result.1)
+        XCTAssertTrue(FileUtils.exists(protected))
+        XCTAssertFalse(FileUtils.exists(removable))
+        XCTAssertTrue(PrivilegedHelper.parseRemovalLog(result.1).contains { $0.status == .skipped })
+    }
+
+    @MainActor
+    func testHistoryLoadsBoundedPagesAndPersistsRecovery() async throws {
+        let suite = "org.sweep.audit." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = ActivityStore(defaults: defaults, historyDirectory: directory.appendingPathComponent("history"))
+        var result = CleanupWorker.Result()
+        result.entries = (0..<2005).map { CleanupEntry(originalPath: "/file/\($0)", trashPath: "/trash/\($0)",
+            identity: FileIdentity(device: 1, inode: UInt64($0)), bytes: 1, status: .trashed) }
+        result.bytes = 2005
+        result.trashed = 2005
+        await store.add(result, kind: "Personal Files")
+        XCTAssertNil(store.persistenceError)
+        let id = try XCTUnwrap(store.records.first?.id)
+        XCTAssertNil(store.records[0].entries)
+        await store.loadDetails(id)
+        XCTAssertEqual(store.records[0].entries?.count, 1000)
+        await store.loadDetails(id, page: 2)
+        XCTAssertEqual(store.records[0].entries?.count, 5)
+        await store.markRestored(result.entries[2004].id)
+        XCTAssertEqual(store.pendingTrashBytes, 2004)
+    }
+
+    @MainActor
+    func testLegacyHistoryMigratesWithoutKeepingAllDetailsLoaded() async throws {
+        let suite = "org.sweep.audit." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let entries = (0..<1001).map { CleanupEntry(originalPath: "/file/\($0)", trashPath: "/trash/\($0)",
+            identity: FileIdentity(device: 1, inode: UInt64($0)), bytes: 1, status: .trashed) }
+        let record = CleanRecord(date: Date(), bytes: 1001, items: 1001, kind: "Personal Files", entries: entries)
+        defaults.set(try JSONEncoder().encode([record]), forKey: "sweep.activity.records")
+        let store = ActivityStore(defaults: defaults, historyDirectory: directory.appendingPathComponent("history"))
+        await store.ready()
+        XCTAssertNil(store.persistenceError)
+        XCTAssertNil(store.records[0].entries)
+        XCTAssertEqual(store.records[0].detailPages, 2)
+        XCTAssertEqual(store.pendingTrashBytes, 1001)
+        await store.loadDetails(record.id, page: 1)
+        XCTAssertEqual(store.records[0].entries, Array(entries.suffix(1)))
+        let summaries = try JSONDecoder().decode([CleanRecord].self, from: XCTUnwrap(defaults.data(forKey: "sweep.activity.records")))
+        XCTAssertNil(summaries[0].entries)
+    }
+}

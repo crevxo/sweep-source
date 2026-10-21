@@ -91,6 +91,10 @@ final class AppModel {
         // Health depends on live CPU and memory, so a light sample runs for the whole session
         // rather than only while a particular view happens to be on screen.
         stats.onSample = { [weak self] in self?.refreshHealth() }
+        updater.canInstall = { [weak self] in
+            guard let self else { return false }
+            return !self.isCleaning && !self.isEmptyingTrash && self.restoringEntry == nil && self.scanningSection == nil && !self.activity.isLoading
+        }
         stats.start()
         observeWindowVisibility()
         // Fire and forget: a failed update check must never be visible or delay launch.
@@ -221,6 +225,11 @@ final class AppModel {
     var spaceLoading: ScanTick?
     /// Folders already measured this session, so going back up is instant.
     @ObservationIgnored private var spaceCache: [URL: [SpaceNode]] = [:]
+
+    private func cacheSpace(_ nodes: [SpaceNode], at url: URL) {
+        if spaceCache.count >= 12 || spaceCache.values.reduce(0, { $0 + $1.count }) + nodes.count > 10_000 { spaceCache = [:] }
+        if nodes.count <= 10_000 { spaceCache[url] = nodes }
+    }
     @ObservationIgnored private var spaceLoadTask: Task<Void, Never>?
 
     var states: [Section: ScanState] = [:]
@@ -417,7 +426,7 @@ final class AppModel {
 
     func scan() {
         let target = section
-        guard target != .activity, !isCleaning else { return }
+        guard target != .activity, !isCleaning, restoringEntry == nil, !updater.isInstalling else { return }
         // One at a time. A second scan started elsewhere would fight this one for the disk.
         guard scanningSection == nil || scanningSection == target else { return }
         let generation = UUID()
@@ -429,7 +438,7 @@ final class AppModel {
         let previous = scanTask
         previous?.cancel()
         let directory = spacePath.last ?? FileUtils.home
-        scanTask = Task {
+        scanTask = Task { [self] in
             await previous?.value
             guard !Task.isCancelled, scanGeneration[target] == generation else { return }
             // Smart Care runs three scans back to back, so each one owns a slice of the bar.
@@ -450,7 +459,7 @@ final class AppModel {
                 junkGroups = found1
                 let found2 = await OrphanScanner.scan(progress: report(0.7, 0.3))
                 guard !Task.isCancelled, scanGeneration[target] == generation else { return }
-                junkGroups += found2
+                junkGroups = ScanResults.unique(junkGroups + found2)
 
             case .smartCare:
                 // One pass over everything. Each scanner owns a slice of the progress bar,
@@ -460,7 +469,7 @@ final class AppModel {
                 junkGroups = found3
                 let found4 = await OrphanScanner.scan(progress: report(0.18, 0.10))
                 guard !Task.isCancelled, scanGeneration[target] == generation else { return }
-                junkGroups += found4
+                junkGroups = ScanResults.unique(junkGroups + found4)
                 let found5 = await PerformanceScanner.scan(progress: report(0.28, 0.06))
                 guard !Task.isCancelled, scanGeneration[target] == generation else { return }
                 performanceGroups = found5
@@ -478,12 +487,12 @@ final class AppModel {
                 // arrive unticked here: in a combined scan the Clean button has a much wider
                 // blast radius, and nothing should be removed that the user has not scrolled
                 // down and looked at. Their own sections still pre-select as before.
-                smartGroups = junkGroups + performanceGroups + duplicateGroups.map { group in
+                smartGroups = ScanResults.unique(junkGroups + performanceGroups + duplicateGroups.map { group in
                     var copy = group
                     for index in copy.items.indices { copy.items[index].selected = false }
                     copy.expanded = false
                     return copy
-                }
+                })
 
                 states[.cleanup] = .done
                 states[.performance] = .done
@@ -514,7 +523,7 @@ final class AppModel {
             case .spaceLens:
                 let found13 = await SpaceLensScanner.scan(directory, progress: report())
                 guard !Task.isCancelled, scanGeneration[target] == generation else { return }
-                spaceCache[directory] = found13
+                cacheSpace(found13, at: directory)
                 spaceNodes = withMarks(found13)
 
             case .activity:
@@ -605,7 +614,7 @@ final class AppModel {
                 }
             }
             guard let self, !Task.isCancelled, self.spacePath.last == directory else { return }
-            self.spaceCache[directory] = nodes
+            self.cacheSpace(nodes, at: directory)
             self.spaceNodes = self.withMarks(nodes)
             self.spaceLoading = nil
         }
@@ -686,7 +695,7 @@ final class AppModel {
     // MARK: - Cleaning
 
     func clean(includingSystemFiles: Bool = false) {
-        guard !isCleaning, !isEmptyingTrash, scanningSection == nil else { return }
+        guard !isCleaning, !isEmptyingTrash, restoringEntry == nil, !updater.isInstalling, !activity.isLoading, activity.persistenceError == nil, scanningSection == nil else { return }
         isCleaning = true
         cleaningSection = section
         cleanupFailures = []
@@ -795,7 +804,8 @@ final class AppModel {
             }
             refreshDiskNumbers()
             result.bytes += extra
-            activity.add(result, kind: kind)
+            await activity.add(result, kind: kind)
+            if let error = activity.persistenceError { cleanupFailures.append(error) }
             if result.removed > 0 { Sound.cleanComplete() }
             invalidateOtherSections(except: target)
             completion = CleanupSummary(
@@ -820,13 +830,13 @@ final class AppModel {
     }
 
     func restore(_ entry: CleanupEntry) {
-        guard restoringEntry == nil, !isCleaning, !isEmptyingTrash else { return }
+        guard restoringEntry == nil, !isCleaning, !isEmptyingTrash, !updater.isInstalling else { return }
         restoringEntry = entry.id
         restoreMessage = nil
         Task {
             do {
                 try await Task.detached(priority: .userInitiated) { try entry.restore() }.value
-                activity.markRestored(entry.id)
+                await activity.markRestored(entry.id)
                 restoreMessage = "\(entry.name) was restored."
                 invalidateOtherSections()
                 refreshDiskNumbers()
@@ -934,7 +944,7 @@ final class AppModel {
 
     /// Used by the finish screen so the reclaimed space becomes real.
     func emptyTrash() {
-        guard !isEmptyingTrash, !isCleaning, restoringEntry == nil else { return }
+        guard !isEmptyingTrash, !isCleaning, restoringEntry == nil, !updater.isInstalling, !activity.isLoading, activity.persistenceError == nil, scanningSection == nil else { return }
         isEmptyingTrash = true
         isCleaning = true
         cleanupStopRequested = false
@@ -943,7 +953,7 @@ final class AppModel {
         cleanupStop = stop
         cleanupProgress = CleanupProgress(name: "Reading the Trash")
         let before = FileUtils.freeSpace()
-        Task {
+        Task { [self] in
             let progress: @Sendable (CleanupProgress) -> Void = { [weak self] tick in
                 Task { @MainActor in
                     guard let self, self.cleanupStop === stop else { return }
@@ -951,23 +961,21 @@ final class AppModel {
                 }
             }
             let result = await Task.detached(priority: .userInitiated) {
-                let trash = FileUtils.home.appending(path: ".Trash")
-                let children: [URL]
-                do {
-                    children = try FileManager.default.contentsOfDirectory(at: trash, includingPropertiesForKeys: nil)
-                } catch {
+                let items: [ScanItem]
+                do { items = try SafeFileOperations.trashItems() }
+                catch {
                     var failed = CleanupWorker.Result()
                     failed.failures = ["Could not read the Trash: " + error.localizedDescription]
-                    failed.entries = [CleanupEntry(originalPath: trash.path, status: .failed, message: error.localizedDescription)]
+                    failed.entries = [CleanupEntry(originalPath: FileUtils.home.appending(path: ".Trash").path,
+                        status: .failed, message: error.localizedDescription)]
                     return failed
                 }
-                let items = children.map { ScanItem(name: $0.lastPathComponent, url: $0,
-                    size: 0, selected: true, permanentDelete: true) }
                 return CleanupWorker.run(.init(groups: [ScanGroup(name: "Trash", icon: "trash", items: items)],
                     permanent: true, stop: stop, progress: progress))
             }.value
-            activity.add(result, kind: "Trash")
+            await activity.add(result, kind: "Trash")
             cleanupFailures = result.failures
+            if let error = activity.persistenceError { cleanupFailures.append(error) }
             isEmptyingTrash = false
             isCleaning = false
             cleanupStop = nil

@@ -185,38 +185,4 @@ enum FileUtils {
         return Int64(values?.volumeTotalCapacity ?? 0)
     }
 
-    /// Everything removable goes to the Trash so any mistake is one drag away from undone.
-    @discardableResult
-    static func moveToTrash(_ url: URL) -> Bool {
-        do {
-            try FileManager.default.trashItem(at: url, resultingItemURL: nil)
-            return true
-        } catch {
-            return false
-        }
-    }
-
-    /// Permanently removes everything in the Trash.
-    @discardableResult
-    static func emptyTrash() -> Int64 {
-        let trash = home.appending(path: ".Trash")
-        guard exists(trash) else { return 0 }
-        var freed: Int64 = 0
-        for item in children(of: trash) {
-            let size = self.size(of: item)
-            if deleteOutright(item) { freed += size }
-        }
-        return freed
-    }
-
-    /// Only used for emptying the Trash itself, where trashing would be a no-op.
-    @discardableResult
-    static func deleteOutright(_ url: URL) -> Bool {
-        do {
-            try FileManager.default.removeItem(at: url)
-            return true
-        } catch {
-            return false
-        }
-    }
 }

@@ -2,11 +2,11 @@ import Foundation
 
 /// A scan-local index. Resolve each path once, then compare whole path components in memory.
 struct PathIndex {
-    private let paths: Set<String>
-    private let parents: Set<String>
+    private var paths: Set<String>
+    private var parents: Set<String>
 
     static func canonical(_ url: URL) -> String {
-        url.standardizedFileURL.resolvingSymlinksInPath().path
+        SafetyList.pathKey(url.standardizedFileURL.resolvingSymlinksInPath().path)
     }
 
     init(_ urls: [URL]) {
@@ -28,6 +28,17 @@ struct PathIndex {
     }
 
     func overlaps(_ url: URL) -> Bool { overlaps(canonicalPath: Self.canonical(url)) }
+
+    mutating func insert(_ url: URL) {
+        let path = Self.canonical(url)
+        paths.insert(path)
+        var parent = (path as NSString).deletingLastPathComponent
+        while !parent.isEmpty {
+            parents.insert(parent)
+            if parent == "/" { break }
+            parent = (parent as NSString).deletingLastPathComponent
+        }
+    }
 
     func overlaps(canonicalPath: String) -> Bool {
         if parents.contains(canonicalPath) { return true }

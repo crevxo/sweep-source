@@ -16,6 +16,25 @@ struct ScanItem: Identifiable, Hashable {
     /// Additional paths this row stands for. A curated leftover set is several folders shown
     /// as one app, so `size` covers all of them and all of them must go together.
     var extraURLs: [URL] = []
+    var snapshots: [URL: FileSnapshot] = [:]
+    var duplicateFingerprint: String? = nil
+
+    init(name: String, url: URL, size: Int64, detail: String? = nil, selected: Bool,
+         permanentDelete: Bool = false, isKeeper: Bool = false, extraURLs: [URL] = [],
+         snapshot: FileSnapshot? = nil, duplicateFingerprint: String? = nil) {
+        self.name = name
+        self.url = url
+        self.size = size
+        self.detail = detail
+        self.selected = selected
+        self.permanentDelete = permanentDelete
+        self.isKeeper = isKeeper
+        self.extraURLs = extraURLs
+        self.duplicateFingerprint = duplicateFingerprint
+        for path in [url] + extraURLs { snapshots[path] = path == url ? snapshot ?? FileSnapshot.read(path) : FileSnapshot.read(path) }
+    }
+
+    var sizeIsEstimated: Bool { snapshots.values.contains { $0.isDirectory } }
 }
 
 /// A group of items shown as one collapsible row.
@@ -49,10 +68,26 @@ struct AppEntry: Identifiable, Hashable {
     var summary: String?
     var size: Int64
     var lastUsed: Date?
-    var leftovers: [URL] = []
+    var leftovers: [URL] = [] {
+        didSet { leftoverSnapshots = Dictionary(leftovers.compactMap { url in FileSnapshot.read(url).map { (url, $0) } }, uniquingKeysWith: { first, _ in first }) }
+    }
     var leftoverSize: Int64 = 0
     var sharedFiles: [URL] = []
+    var ownershipVerified = true
     var settingsSize: Int64 = 0
+    var snapshot: FileSnapshot?
+    var leftoverSnapshots: [URL: FileSnapshot] = [:]
+
+    init(name: String, url: URL, bundleID: String?, version: String?, summary: String?, size: Int64, lastUsed: Date?) {
+        self.name = name
+        self.url = url
+        self.bundleID = bundleID
+        self.version = version
+        self.summary = summary
+        self.size = size
+        self.lastUsed = lastUsed
+        snapshot = FileSnapshot.read(url)
+    }
 
     var totalSize: Int64 { size + leftoverSize }
 
@@ -86,6 +121,16 @@ struct SpaceNode: Identifiable, Hashable {
     var size: Int64
     var isDirectory: Bool
     var selected: Bool = false
+    var snapshot: FileSnapshot?
+
+    init(name: String, url: URL, size: Int64, isDirectory: Bool, selected: Bool = false) {
+        self.name = name
+        self.url = url
+        self.size = size
+        self.isDirectory = isDirectory
+        self.selected = selected
+        snapshot = FileSnapshot.read(url)
+    }
 }
 
 /// What a scan reports back while it runs. `fraction` is -1 when the work cannot be counted ahead of time.

@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 /// A maintenance job the user can run by hand. Only jobs that work without an admin
 /// password are listed — anything needing sudo would just fail silently in a GUI app.
@@ -116,10 +117,10 @@ enum PerformanceScanner {
     /// The call needs Automation permission, and if macOS has not granted it the AppleScript
     /// can block indefinitely — so it runs on a short leash and gives up rather than hanging.
     private static func loginItemNames() -> [String] {
-        let script = "tell application \"System Events\" to get the name of every login item"
+        let script = "JSON.stringify(Application('System Events').loginItems.name())"
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        process.arguments = ["-e", script]
+        process.arguments = ["-l", "JavaScript", "-e", script]
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
@@ -137,11 +138,11 @@ enum PerformanceScanner {
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         guard process.terminationStatus == 0 else { return [] }
 
-        return String(decoding: data, as: UTF8.self)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .split(separator: ",")
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
+        return parseLoginItemNames(data)
+    }
+
+    static func parseLoginItemNames(_ data: Data) -> [String] {
+        (try? JSONDecoder().decode([String].self, from: data)) ?? []
     }
 
     /// True when the agent launches something that is not on disk any more.
@@ -189,14 +190,38 @@ enum PerformanceScanner {
     }
 
     /// Unloads an agent before its plist goes to the Trash, so it stops now rather than at reboot.
-    static func unloadAgent(at url: URL) {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
-        process.arguments = ["bootout", "gui/\(getuid())/\(url.deletingPathExtension().lastPathComponent)"]
-        process.standardError = FileHandle.nullDevice
-        process.standardOutput = FileHandle.nullDevice
-        try? process.run()
-        process.waitUntilExit()
+    static func agentLabel(_ data: Data) -> String? {
+        guard let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              let label = plist["Label"] as? String, PrivilegedHelper.isPlausibleIdentifier(label) else { return nil }
+        return label
+    }
+
+    static func unloadAgent(at url: URL, expected: FileSnapshot? = nil) -> Bool {
+        guard let before = FileSnapshot.read(url), expected == nil || expected == before,
+              let parent = try? DirectoryHandle(url.deletingLastPathComponent()) else { return false }
+        let fd = openat(parent.fd, url.lastPathComponent, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { return false }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var opened = stat()
+        guard fstat(fd, &opened) == 0, FileSnapshot(opened) == before else { return false }
+        guard let data = try? handle.readToEnd(), let label = agentLabel(data), FileSnapshot.read(url) == before,
+              parent.snapshot(url.lastPathComponent) == before else { return false }
+        let target = "gui/\(getuid())/\(label)"
+        func run(_ verb: String) -> (Int32, String)? {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+            process.arguments = [verb, target]
+            process.standardOutput = FileHandle.nullDevice
+            let pipe = Pipe()
+            process.standardError = pipe
+            guard (try? process.run()) != nil else { return nil }
+            let output = pipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            return (process.terminationStatus, String(decoding: output, as: UTF8.self))
+        }
+        guard let state = run("print") else { return false }
+        if state.0 != 0 { return state.1.contains("Could not find service") }
+        return run("bootout")?.0 == 0
     }
 
     @discardableResult

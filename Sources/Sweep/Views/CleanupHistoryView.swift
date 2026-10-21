@@ -16,12 +16,25 @@ struct CleanupHistoryView: View {
             if let message = model.restoreMessage {
                 Text(message).font(.system(size: 12)).foregroundStyle(model.section.accent)
             }
+            if let error = model.activity.persistenceError {
+                Text(error).font(.system(size: 12)).foregroundStyle(.orange)
+            }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
-                    if model.activity.records.isEmpty { Text("Your next cleanup will appear here.") }
+                    if model.activity.isLoading { ProgressView("Loading history…") }
+                    else if model.activity.records.isEmpty { Text("Your next cleanup will appear here.") }
                     ForEach(model.activity.records) { record in
                         DisclosureGroup {
                             if let entries = record.entries {
+                                if let pages = record.detailPages, pages > 1 {
+                                    HStack {
+                                        Button("Previous") { Task { await model.activity.loadDetails(record.id, page: (record.loadedPage ?? 0) - 1) } }
+                                            .disabled((record.loadedPage ?? 0) == 0)
+                                        Text("Page \(1 + (record.loadedPage ?? 0)) of \(pages)")
+                                        Button("Next") { Task { await model.activity.loadDetails(record.id, page: (record.loadedPage ?? 0) + 1) } }
+                                            .disabled((record.loadedPage ?? 0) + 1 >= pages)
+                                    }
+                                }
                                 ForEach(entries) { entry in
                                     HStack(alignment: .top, spacing: 12) {
                                         VStack(alignment: .leading, spacing: 4) {
@@ -46,6 +59,8 @@ struct CleanupHistoryView: View {
                                     .padding(.vertical, 8)
                                     Divider().overlay(.white.opacity(0.08))
                                 }
+                            } else if record.detailPages != nil {
+                                Button("Load files") { Task { await model.activity.loadDetails(record.id) } }
                             } else {
                                 Text("Per-file details were not recorded for this older cleanup. Its total is excluded from verified space freed.")
                                     .font(.system(size: 12)).foregroundStyle(.white.opacity(0.6)).padding(.top, 8)

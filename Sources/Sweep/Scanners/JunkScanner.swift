@@ -78,6 +78,10 @@ enum JunkScanner {
         "crdownload", "part", "download", "opdownload", "partial"
     ]
 
+    static func isGeneralCache(_ url: URL) -> Bool {
+        !["com.apple.podcasts", "com.apple.tv"].contains(url.lastPathComponent.lowercased())
+    }
+
     static var rules: [JunkRule] {
         [
             JunkRule(
@@ -250,7 +254,9 @@ enum JunkScanner {
                 switch source {
                 case .childrenOf(let dir):
                     guard FileUtils.exists(dir) else { continue }
-                    let children = SafetyList.filtered(FileUtils.children(of: dir))
+                    let children = SafetyList.filtered(FileUtils.children(of: dir)).filter {
+                        rule.name != "User Cache Files" || isGeneralCache($0)
+                    }
                     let childSizes = FileUtils.sizes(of: children, deadline: deadline)
                     for (child, size) in zip(children, childSizes) where size > 0 {
                         items.append(ScanItem(

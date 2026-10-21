@@ -122,7 +122,7 @@ private struct AppRow: View {
             }
             .frame(width: 150)
 
-            Text(formatBytes(app.totalSize))
+            Text("≈ " + formatBytes(app.totalSize))
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(.white)
                 .frame(width: 90, alignment: .trailing)
@@ -206,7 +206,8 @@ private struct AppRow: View {
                     }
                 }
                 if !app.sharedFiles.isEmpty {
-                    Text("SHARED FILES — KEPT").font(.system(size: 9, weight: .bold)).foregroundStyle(.white.opacity(0.5))
+                    Text(app.ownershipVerified ? "SHARED FILES · KEPT" : "OWNERSHIP NOT VERIFIED · KEPT")
+                        .font(.system(size: 9, weight: .bold)).foregroundStyle(.white.opacity(0.5))
                     ForEach(app.sharedFiles, id: \.self) { url in
                         Text(FileUtils.displayPath(url)).font(.system(size: 11, design: .monospaced)).foregroundStyle(.white.opacity(0.6))
                     }

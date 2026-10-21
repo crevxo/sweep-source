@@ -99,7 +99,9 @@ enum PrivilegedHelper {
     }
 
     static func cleanAppTraces(bundleIDs: [String], keepingSettings: Bool = false) async throws -> [CleanupEntry] {
-        let ids = bundleIDs.filter(isPlausibleIdentifier)
+        let inventory = await ScanWork.run { AppScanner.installedApps() }
+        guard inventory.complete else { throw Failure.failed("Could not verify all remaining app owners. System files were kept.") }
+        let ids = AppScanner.unclaimedIdentifiers(bundleIDs.filter(isPlausibleIdentifier), inventory: inventory)
         guard !ids.isEmpty else { return [] }
         return parseRemovalLog(try await run(keepingSettings ? "app-clean-keep-settings" : "app-clean", arguments: ids))
     }
@@ -110,7 +112,7 @@ enum PrivilegedHelper {
         !id.isEmpty
             && !id.hasPrefix(".")
             && !id.contains("..")
-            && id.allSatisfy { $0.isLetter || $0.isNumber || $0 == "." || $0 == "_" || $0 == "-" }
+            && id.utf8.allSatisfy { (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 46 || $0 == 95 || $0 == 45 }
     }
 
     static func clean(keys: [String]) async throws -> [CleanupEntry] {
@@ -122,15 +124,18 @@ enum PrivilegedHelper {
     static func parseRemovalLog(_ output: String) -> [CleanupEntry] {
         var entries: [CleanupEntry] = output.split(whereSeparator: \.isNewline).compactMap { line in
             let pair = line.split(separator: "=", maxSplits: 1)
-            guard pair.count == 2, pair[0] == "removed" || pair[0] == "failed" else { return nil }
-            let fields = pair[1].split(separator: "|", maxSplits: 1)
-            guard fields.count == 2, let kb = Int64(fields[0]), kb >= 0, kb <= Int64.max / 1024,
+            guard pair.count == 2, ["removed", "failed", "skipped"].contains(String(pair[0])) else { return nil }
+            let fields = pair[1].split(separator: "|", maxSplits: 2)
+            guard fields.count >= 2, let kb = Int64(fields[0]), kb >= 0, kb <= Int64.max / 1024,
                   let data = Data(base64Encoded: String(fields[1])),
                   let path = String(data: data, encoding: .utf8), path.hasPrefix("/") else { return nil }
             let removed = pair[0] == "removed"
+            let skipped = pair[0] == "skipped"
+            let recovery = fields.count == 3 ? Data(base64Encoded: String(fields[2])).flatMap { String(data: $0, encoding: .utf8) } : nil
             return CleanupEntry(originalPath: path, bytes: removed ? kb * 1024 : 0,
-                status: removed ? .erased : .failed,
-                message: removed ? nil : "The system helper could not remove this item. Later items may not have been attempted.")
+                status: removed ? .erased : skipped ? .skipped : .failed,
+                message: removed ? nil : skipped ? "On your protected list; kept." : recovery.map { "Removal stopped. Remaining files are preserved at " + $0 }
+                    ?? "The system helper could not remove this item. Later items may not have been attempted.")
         }
         if let status = output.split(whereSeparator: \.isNewline).last(where: { $0.hasPrefix("sweep-status=") }),
            status != "sweep-status=0", !entries.contains(where: { $0.status == .failed }) {
@@ -163,9 +168,10 @@ enum PrivilegedHelper {
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        // Every word is the verified script, a fixed literal, or a validated identifier —
-        // never anything the user typed — and each is single-quoted for the shell.
-        let words = (["/bin/sh", "-c", scriptText, "sweep-privileged", operation] + arguments)
+        // The verified script, fixed literals, validated identifiers and encoded exclusions
+        // are each single-quoted for the shell.
+        let exclusions = SafetyList.userProtectedPaths.map { "--exclude=" + Data($0.utf8).base64EncodedString() }
+        let words = (["/bin/bash", "-c", scriptText, "sweep-privileged", operation] + arguments + exclusions)
             .map { "'" + $0.replacingOccurrences(of: "'", with: "'\\''") + "'" }
             .joined(separator: " ")
         // Keep partial removal logs even if the script exits with an error.

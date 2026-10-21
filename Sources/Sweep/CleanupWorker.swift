@@ -12,6 +12,7 @@ enum CleanupWorker {
         var keepSettings = false
         var stop: ScanWork.Cancellation? = nil
         var progress: (@Sendable (CleanupProgress) -> Void)? = nil
+        var trashHome: URL = FileUtils.home
     }
 
     struct Result {
@@ -33,7 +34,8 @@ enum CleanupWorker {
         var tick = CleanupProgress(total: request.nodes.filter(\.selected).count
             + request.apps.filter { request.selectedApps.contains($0.id) }.reduce(0) { $0 + 1 + $1.leftovers.count }
             + request.groups.flatMap(\.items).filter(\.selected).reduce(0) { $0 + 1 + $1.extraURLs.count })
-        func remove(_ url: URL, permanently: Bool, appBundle: Bool = false) -> Bool {
+        func remove(_ url: URL, expected: FileSnapshot?, permanently: Bool, appBundle: Bool = false,
+                    bundleID: String? = nil, fingerprint: String? = nil) -> Bool {
             let path = url.standardizedFileURL.path
             // Already gone with a removed parent. Walking up the path is a handful of set
             // lookups; checking against every removed path made big cleans quadratic.
@@ -51,42 +53,48 @@ enum CleanupWorker {
             tick.name = url.lastPathComponent
             request.progress?(tick)
             defer { tick.completed += 1; request.progress?(tick) }
-            let trashRoot = FileUtils.home.appending(path: ".Trash").standardizedFileURL.resolvingSymlinksInPath()
-            let inTrash = url.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath() == trashRoot
+            let inTrash = SafeFileOperations.isTrashChild(url, home: request.trashHome)
             if let reason = inTrash && permanently ? nil : SafetyList.removalProtectionReason(for: url, appBundle: appBundle) {
                 result.failures.append("\(url.lastPathComponent): \(reason)")
                 result.entries.append(CleanupEntry(originalPath: path, status: .failed, message: reason))
                 return false
             }
-            let bytes = FileUtils.size(of: url)
-            let identity = FileIdentity.read(url)
             let original = url.deletingLastPathComponent().resolvingSymlinksInPath()
                 .appendingPathComponent(url.lastPathComponent).path
             do {
-                if permanently {
-                    try FileManager.default.removeItem(at: url)
-                    result.entries.append(CleanupEntry(originalPath: original, identity: identity, bytes: bytes, status: .erased))
-                } else {
-                    var destination: NSURL?
-                    try FileManager.default.trashItem(at: url, resultingItemURL: &destination)
-                    let trash = destination.map { $0 as URL }
-                    result.entries.append(CleanupEntry(originalPath: original, trashPath: trash?.path,
-                        identity: trash.flatMap(FileIdentity.read), bytes: bytes, status: .trashed))
+                guard let expected else { throw RestoreFailure("This item could not be identified when scanned. Scan again.") }
+                if url.path.contains("/LaunchAgents/") {
+                    guard FileSnapshot.read(url) == expected, PerformanceScanner.unloadAgent(at: url, expected: expected) else {
+                        throw RestoreFailure("The background job could not be stopped safely. Its file was kept.")
+                    }
                 }
+                let removed = try SafeFileOperations.remove(url, expected: expected, permanently: permanently, trashHome: request.trashHome) { staged in
+                    if !(inTrash && permanently), let reason = SafetyList.removalProtectionReason(for: url, appBundle: appBundle, inspecting: staged) {
+                        throw RestoreFailure(reason)
+                    }
+                    if appBundle, Bundle(url: staged)?.bundleIdentifier != bundleID { throw RestoreFailure("The app changed since the scan.") }
+                    if let fingerprint, DuplicateScanner.fingerprint(staged) != fingerprint { throw RestoreFailure("The duplicate changed since the scan.") }
+                }
+                result.entries.append(CleanupEntry(originalPath: original, trashPath: removed.trashURL?.path,
+                    identity: removed.identity, bytes: removed.bytes, status: permanently ? .erased : .trashed))
+                result.bytes += removed.bytes
+                if !permanently { result.trashed += removed.bytes }
             } catch {
                 let message = error.localizedDescription
                 result.failures.append("\(url.lastPathComponent): \(message)")
                 result.entries.append(CleanupEntry(originalPath: original, status: .failed, message: message))
+                if let recovery = (error as? SafeFileOperations.Failure)?.recoveryURL {
+                    result.entries.append(CleanupEntry(originalPath: original, trashPath: recovery.path,
+                        identity: FileIdentity.read(recovery), status: .trashed, message: "Preserved after the operation stopped."))
+                }
                 return false
             }
             completed.insert(path)
-            result.bytes += bytes
-            if !permanently { result.trashed += bytes }
             return true
         }
 
         for node in request.nodes {
-            if node.selected && remove(node.url, permanently: request.permanent) {
+            if node.selected && remove(node.url, expected: node.snapshot, permanently: request.permanent) {
                 result.removed += 1
             } else { result.nodes.append(node) }
         }
@@ -100,7 +108,7 @@ enum CleanupWorker {
                 continue
             }
             // Do not strip an installed app's data when removing its bundle fails.
-            guard remove(app.url, permanently: request.permanent, appBundle: true) else {
+            guard remove(app.url, expected: app.snapshot, permanently: request.permanent, appBundle: true, bundleID: app.bundleID) else {
                 result.apps.append(app)
                 continue
             }
@@ -108,7 +116,8 @@ enum CleanupWorker {
             if let id = app.bundleID { result.uninstalledIDs.append(id) }
             var remaining: [URL] = []
             for shared in app.sharedFiles {
-                result.entries.append(CleanupEntry(originalPath: shared.path, status: .skipped, message: "Shared with another installed app."))
+                result.entries.append(CleanupEntry(originalPath: shared.path, status: .skipped,
+                    message: app.ownershipVerified ? "Shared with another installed app." : "App ownership could not be verified; kept."))
             }
             for leftover in app.leftovers {
                 if request.keepSettings && AppScanner.keepForReinstall(leftover) {
@@ -117,7 +126,7 @@ enum CleanupWorker {
                     request.progress?(tick)
                     continue
                 }
-                if !remove(leftover, permanently: request.permanent) { remaining.append(leftover) }
+                if !remove(leftover, expected: app.leftoverSnapshots[leftover], permanently: request.permanent) { remaining.append(leftover) }
             }
             if !remaining.isEmpty {
                 // The bundle is gone, but keep an explicit retryable list of failed traces.
@@ -131,8 +140,18 @@ enum CleanupWorker {
 
         for var group in request.groups {
             var survivors: [ScanItem] = []
+            let duplicatesValid = group.duplicateKind != .exact || group.items.allSatisfy { item in
+                guard let hash = item.duplicateFingerprint else { return false }
+                return FileSnapshot.read(item.url) == item.snapshots[item.url] && DuplicateScanner.fingerprint(item.url) == hash
+            }
             for var item in group.items {
                 guard item.selected else { survivors.append(item); continue }
+                guard duplicatesValid else {
+                    result.failures.append("\(item.name): this duplicate set changed. Scan again before removing it.")
+                    result.entries.append(CleanupEntry(originalPath: item.url.path, status: .skipped, message: "The duplicate set changed since the scan."))
+                    survivors.append(item)
+                    continue
+                }
                 if item.url.path.hasPrefix("/loginitem/") {
                     if request.stop?.isCancelled == true {
                         result.stopped = true
@@ -155,10 +174,8 @@ enum CleanupWorker {
                 var remaining: [URL] = []
                 var removedAny = false
                 for url in ([item.url] + item.extraURLs).sorted(by: { $0.path.count < $1.path.count }) {
-                    if request.stop?.isCancelled != true, url.path.contains("/LaunchAgents/"), !SafetyList.isProtected(url) {
-                        PerformanceScanner.unloadAgent(at: url)
-                    }
-                    if remove(url, permanently: request.permanent || item.permanentDelete) { removedAny = true }
+                    if remove(url, expected: item.snapshots[url], permanently: request.permanent || item.permanentDelete,
+                              fingerprint: item.duplicateFingerprint) { removedAny = true }
                     else { remaining.append(url) }
                 }
                 if removedAny { result.removed += 1 }

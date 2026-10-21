@@ -278,14 +278,14 @@ private struct MapTile: View {
                     .foregroundStyle(.white)
                     .lineLimit(h > 80 ? 2 : 1)
                     .truncationMode(.middle)
-                Text(formatBytes(node.size) + (w > 150 ? " · \(percent)" : ""))
+                Text((node.isDirectory ? "≈ " : "") + formatBytes(node.size) + (w > 150 ? " · \(percent)" : ""))
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.white.opacity(0.78))
                     .monospacedDigit()
                     .lineLimit(1)
             }
         } else if w > 46 && h > 22 {
-            Text(formatBytes(node.size))
+            Text((node.isDirectory ? "≈ " : "") + formatBytes(node.size))
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.85))
                 .lineLimit(1)
@@ -411,7 +411,7 @@ private struct SpaceInspector: View {
 
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
-                Text(formatBytes(node.size))
+                Text((node.isDirectory ? "≈ " : "") + formatBytes(node.size))
                     .font(.system(size: 26, weight: .semibold))
                     .foregroundStyle(.white)
                     .monospacedDigit()

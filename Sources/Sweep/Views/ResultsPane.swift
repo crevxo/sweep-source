@@ -75,9 +75,9 @@ private struct ResultsHeader: View {
     private var subtitle: String {
         switch model.section {
         case .applications:
-            return "\(model.apps.count) apps taking up \(formatBytes(model.foundTotal)) between them"
+            return "\(model.apps.count) apps taking up about \(formatBytes(model.foundTotal)) between them"
         case .spaceLens:
-            return "\(formatBytes(model.foundTotal)) in this folder"
+            return "About \(formatBytes(model.foundTotal)) in this folder"
         case .performance:
             // Startup items are about what runs, not what they weigh.
             let count = model.currentGroups.reduce(0) { $0 + $1.items.count }
@@ -86,11 +86,11 @@ private struct ResultsHeader: View {
                 : "\(count) item\(count == 1 ? "" : "s") starting up without being asked"
         case .duplicates:
             return model.foundTotal > 0
-                ? "\(formatBytes(model.selectedTotal)) of redundant copies, originals kept"
+                ? "\(formatBytes(model.selectedTotal)) selected · similar pictures checked in a batch of up to 2,000"
                 : "No duplicate files found"
         default:
             guard model.foundTotal > 0 else { return "Nothing worth removing turned up" }
-            return "You can get back \(formatBytes(model.foundTotal))\(shareOfDrive)"
+            return "Estimated space: \(formatBytes(model.foundTotal))\(shareOfDrive)"
         }
     }
 
@@ -179,7 +179,7 @@ private struct GroupRow: View {
                     .font(.system(size: 11.5))
                     .foregroundStyle(.white.opacity(0.45))
 
-                Text(group.total > 0 ? formatBytes(group.total) : "")
+                Text(group.total > 0 ? (group.items.contains(where: \.sizeIsEstimated) ? "≈ " : "") + formatBytes(group.total) : "")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(.white)
                     .frame(width: 86, alignment: .trailing)
@@ -264,7 +264,7 @@ private struct ItemRow: View {
                     .foregroundStyle(.orange.opacity(0.95))
             }
 
-            Text(item.size > 0 ? formatBytes(item.size) : "")
+            Text(item.size > 0 ? (item.sizeIsEstimated ? "≈ " : "") + formatBytes(item.size) : "")
                 .font(.system(size: 12.5))
                 .foregroundStyle(.white.opacity(0.75))
                 .frame(width: 86, alignment: .trailing)
@@ -415,6 +415,11 @@ private struct SystemJunkPanel: View {
             if case .ready = model.systemJunkStatus {
                 ForEach(model.systemJunk) { entry in
                     HStack(spacing: 11) {
+                        Checkbox(state: model.systemJunkSelected.contains(entry.key) ? .on : .off) {
+                            if model.systemJunkSelected.contains(entry.key) { model.systemJunkSelected.remove(entry.key) }
+                            else { model.systemJunkSelected.insert(entry.key) }
+                        }
+                        .disabled(!model.includeSystemJunk)
                         Image(systemName: entry.bytes > 0 ? "doc.on.doc.fill" : "clock.arrow.circlepath")
                             .font(.system(size: 12))
                             .foregroundStyle(.white.opacity(0.6))
@@ -704,7 +709,8 @@ private struct ActionBar: View {
 
     private var confirmTitle: String {
         if model.selectedCount == 0 && model.cleansSystemJunk { return "Clean system junk?" }
-        let size = formatBytes(model.selectedTotal)
+        let size = "\(model.selectedCount) selected item\(model.selectedCount == 1 ? "" : "s")"
+        if model.deletePermanently && model.removalKind != .disable { return "Permanently erase \(size)?" }
         switch model.removalKind {
         case .disable:
             return "Disable \(model.selectedCount) item\(model.selectedCount == 1 ? "" : "s")?"
@@ -716,10 +722,7 @@ private struct ActionBar: View {
             if model.deletesEveryCopyOfDuplicate {
                 return "Delete every copy in this set?"
             }
-            // The dialog must describe what the setting actually does, not the default.
-            return model.deletePermanently
-                ? "Permanently delete \(size)?"
-                : "Move \(size) to the Trash?"
+            return "Move \(size) to the Trash?"
         }
     }
 
@@ -739,28 +742,9 @@ private struct ActionBar: View {
     }
 
     private var listMessage: String {
-        switch model.removalKind {
-        case .disable:
-            return "Login items are unregistered and background agents go to the Trash. Nothing else is touched."
-        case .permanent:
-            return "These are already in your Trash, so there is nowhere further for them to go. This cannot be undone."
-        case .mixed:
-            return "\(formatBytes(model.permanentSelectedTotal)) of this is already in your Trash and will be erased permanently. Everything else moves to the Trash and stays recoverable."
-        case .trash:
-            if model.deletePermanently {
-                if model.deletesEveryCopyOfDuplicate {
-                    return "Every copy in at least one duplicate set is selected, and permanent deletion is turned on. Nothing will remain and none of it can be recovered."
-                }
-                return "Permanent deletion is turned on, so this skips the Trash entirely. None of it can be recovered."
-            }
-            if model.section == .applications {
-                return "The app and its support files go to the Trash. System-level files include launch daemons, privileged helpers and install receipts. They need your admin password."
-            }
-            if model.deletesEveryCopyOfDuplicate {
-                return "Every copy in at least one duplicate set is selected. No copy will remain, but everything goes to the Trash and can be restored until you empty it."
-            }
-            return "Nothing is erased. You can restore it until you empty the Trash."
-        }
+        CleanupWording.message(kind: model.removalKind, permanent: model.deletePermanently,
+            permanentBytes: model.permanentSelectedTotal, everyCopy: model.deletesEveryCopyOfDuplicate,
+            applications: model.section == .applications)
     }
 
     private var buttonLabel: String {
@@ -774,12 +758,13 @@ private struct ActionBar: View {
     private var selectionLabel: String {
         let system = model.cleansSystemJunk
         guard model.selectedCount > 0 else { return system ? "System junk" : "Nothing selected" }
-        let base = model.selectedTotal > 0 ? "\(formatBytes(model.selectedTotal)) selected" : "\(model.selectedCount) selected"
+        let base = model.selectedTotal > 0 ? "≈\(formatBytes(model.selectedTotal)) selected" : "\(model.selectedCount) selected"
         return system ? base + " + system junk" : base
     }
 
     /// Mirrors the confirmation, so the bar never promises something the dialog contradicts.
     private var hint: String {
+        if model.deletePermanently { return "Selected files and entire folders are permanently erased. Folder sizes are estimates." }
         switch model.removalKind {
         case .permanent:
             return "These are already in the Trash. Cleaning erases them for good."
@@ -793,12 +778,8 @@ private struct ActionBar: View {
             case .duplicates:   return model.deletesEveryCopyOfDuplicate
                 ? "Every copy in a set is selected. None will remain."
                 : "Sweep recommends one copy, but you can select and remove any or all copies."
-            case .spaceLens:    return model.deletePermanently
-                ? "Tick a folder to remove it. Permanent deletion is on, so it will not be recoverable."
-                : "Tick a folder to remove it. It goes to the Trash like everything else."
-            default:            return model.deletePermanently
-                ? "Permanent deletion is on. Removed items skip the Trash and cannot be recovered."
-                : "Items stay recoverable in the Trash until you empty it."
+            case .spaceLens:    return "Tick a folder to remove it. It goes to the Trash like everything else."
+            default:            return "Items stay recoverable in the Trash until you empty it."
             }
         }
     }

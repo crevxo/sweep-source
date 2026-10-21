@@ -51,6 +51,7 @@ enum DuplicateScanner {
                 let sorted = matches.sorted {
                     (FileUtils.lastModified($0) ?? .distantPast) < (FileUtils.lastModified($1) ?? .distantPast)
                 }
+                guard let fingerprint = fingerprint(sorted[0]) else { continue }
                 let items = sorted.enumerated().map { index, url in
                     ScanItem(
                         name: url.lastPathComponent,
@@ -58,7 +59,8 @@ enum DuplicateScanner {
                         size: size,
                         detail: shortPath(url) + (index == 0 ? "  ·  keeping this one" : ""),
                         selected: index > 0,
-                        isKeeper: index == 0
+                        isKeeper: index == 0,
+                        duplicateFingerprint: fingerprint
                     )
                 }
                 groups.append(ScanGroup(
@@ -90,7 +92,8 @@ enum DuplicateScanner {
         _ images: [(url: URL, size: Int64)],
         alreadyMatched: Set<String>
     ) -> [ScanGroup] {
-        let candidates = images.filter { !alreadyMatched.contains($0.url.path) }
+        // Keep this pass bounded on large photo libraries; the UI discloses the limit.
+        let candidates = Array(images.filter { !alreadyMatched.contains($0.url.path) }.prefix(2_000))
         guard candidates.count > 1 else { return [] }
 
         // Hashing decodes a thumbnail per file, so it is worth doing in parallel.
@@ -143,7 +146,7 @@ enum DuplicateScanner {
             groups.append(ScanGroup(
                 name: candidates[sorted[0]].url.lastPathComponent,
                 icon: "photo.stack.fill",
-                note: "\(cluster.count) similar pictures — compare before removing",
+                note: "\(cluster.count) similar pictures · compared up to 2,000 images · review before removing",
                 items: items,
                 duplicateKind: .similar
             ))

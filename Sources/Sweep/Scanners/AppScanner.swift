@@ -5,23 +5,53 @@ import AppKit
 enum AppScanner {
     private static var h: URL { FileUtils.home }
 
-    private static let searchFolders: [URL] = [
-        URL(fileURLWithPath: "/Applications"),
-        URL(fileURLWithPath: "/Applications/Utilities"),
-        FileUtils.home.appending(path: "Applications")
-    ]
+    struct Inventory {
+        var urls: [URL]
+        var complete: Bool
+    }
+
+    static func installedApps(roots: [URL]? = nil, budget: TimeInterval = 20) -> Inventory {
+        let roots = roots ?? [URL(fileURLWithPath: "/Applications"), URL(fileURLWithPath: "/System/Applications"),
+                              FileUtils.home, URL(fileURLWithPath: "/Volumes"), URL(fileURLWithPath: "/")]
+        let deadline = Date().addingTimeInterval(budget)
+        var found = Set<URL>()
+        var complete = true
+        for root in roots where FileUtils.exists(root) {
+            guard let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isSymbolicLinkKey],
+                options: [.skipsPackageDescendants], errorHandler: { _, _ in complete = false; return true }) else {
+                complete = false
+                continue
+            }
+            for case let url as URL in walker {
+                if ScanWork.isCancelled || Date() > deadline { return Inventory(urls: Array(found), complete: false) }
+                if [".Trash", ".Trashes"].contains(url.lastPathComponent) { walker.skipDescendants(); continue }
+                if url.pathExtension.lowercased() == "app" {
+                    found.insert(url.standardizedFileURL.resolvingSymlinksInPath())
+                    walker.skipDescendants()
+                }
+            }
+        }
+        return Inventory(urls: Array(found), complete: complete)
+    }
+
+    static func unclaimedIdentifiers(_ ids: [String], inventory: Inventory) -> [String] {
+        guard inventory.complete else { return [] }
+        let installed = Set(inventory.urls.compactMap { Bundle(url: $0)?.bundleIdentifier?.lowercased() })
+        return ids.filter { !installed.contains($0.lowercased()) }
+    }
+
+    static func sharedPaths(_ paths: [URL], otherClaims: PathIndex, inventoryComplete: Bool) -> [URL] {
+        guard inventoryComplete else { return paths }
+        return paths.filter { otherClaims.overlaps($0) }
+    }
 
     static func scan(progress: @escaping ProgressReport) async -> [AppEntry] {
         await ScanWork.run { collect(progress: progress) }
     }
 
     private static func collect(progress: @escaping ProgressReport) -> [AppEntry] {
-        var bundles: [URL] = []
-        for folder in searchFolders {
-            guard FileUtils.exists(folder) else { continue }
-            bundles += FileUtils.children(of: folder, includeHidden: false)
-                .filter { $0.pathExtension == "app" }
-        }
+        let inventory = installedApps()
+        let bundles = inventory.urls
 
         // Read the cheap metadata first, so the expensive sizing can be done as one parallel
         // batch across every app at once rather than app by app.
@@ -62,10 +92,9 @@ enum AppScanner {
             if ScanWork.isCancelled { return [] }
             let otherPaths = claims.indices.filter { $0 != index }.flatMap { claims[$0] }
             let others = PathIndex(canonicalPaths: otherPaths)
-            pending[index].sharedFiles = zip(pending[index].leftovers, claims[index])
-                .filter { others.overlaps(canonicalPath: $0.1) }.map { $0.0 }
-            pending[index].leftovers = zip(pending[index].leftovers, claims[index])
-                .filter { !others.overlaps(canonicalPath: $0.1) }.map { $0.0 }
+            pending[index].sharedFiles = sharedPaths(pending[index].leftovers, otherClaims: others, inventoryComplete: inventory.complete)
+            let shared = Set(pending[index].sharedFiles)
+            pending[index].leftovers.removeAll { shared.contains($0) }
         }
 
         // Flatten every path that needs measuring into one list, size them all together,
@@ -96,6 +125,7 @@ enum AppScanner {
                 lastUsed: item.lastUsed
             )
             entry.sharedFiles = item.sharedFiles
+            entry.ownershipVerified = inventory.complete
             entry.leftovers = item.leftovers
             entry.leftoverSize = slice.dropFirst().reduce(0, +)
             entry.settingsSize = zip(item.leftovers, slice.dropFirst())

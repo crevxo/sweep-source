@@ -76,7 +76,7 @@ private struct SpaceRow: View {
                 }
                 .frame(width: 200)
 
-                Text(formatBytes(node.size))
+                Text((node.isDirectory ? "≈ " : "") + formatBytes(node.size))
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(.white)
                     .frame(width: 88, alignment: .trailing)

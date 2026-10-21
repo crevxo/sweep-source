@@ -4,6 +4,7 @@ import SwiftUI
 /// window is actually open, so the activation policy is flipped as the window comes and goes.
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
+        UpdateInstaller.confirmStartup(CommandLine.arguments)
         // Launched by hand, so show up properly: Dock icon, menus, focus.
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
@@ -52,7 +53,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-@main
 struct SweepApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var model = AppModel()

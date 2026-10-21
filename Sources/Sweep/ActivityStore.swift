@@ -11,9 +11,12 @@ struct CleanRecord: Codable, Identifiable, Equatable {
     var entries: [CleanupEntry]? = nil
     var reclaimedBytes: Int64? = nil
     var movedBytes: Int64? = nil
+    var detailPages: Int? = nil
+    var loadedPage: Int? = nil
+    var pendingBytes: Int64? = nil
 }
 
-/// Persists the running tally between launches. Small enough for UserDefaults.
+/// Small summaries stay in defaults; per-file details are paged on disk.
 @Observable
 final class ActivityStore {
     private static let key = "sweep.activity.records"
@@ -21,56 +24,171 @@ final class ActivityStore {
     private(set) var records: [CleanRecord] = []
 
     private let defaults: UserDefaults
+    private let historyDirectory: URL
+    private var detailGeneration = UUID()
+    @ObservationIgnored private var loadingTask: Task<Void, Never>?
+    private(set) var isLoading = false
+    private(set) var persistenceError: String?
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, historyDirectory: URL? = nil) {
         self.defaults = defaults
-        if let data = defaults.data(forKey: Self.key),
-           let decoded = try? JSONDecoder().decode([CleanRecord].self, from: data) {
-            records = decoded
+        self.historyDirectory = historyDirectory ?? FileUtils.home.appending(path: "Library/Application Support/Sweep/History")
+        if let data = defaults.data(forKey: Self.key) {
+            isLoading = true
+            let root = self.historyDirectory
+            loadingTask = Task { @MainActor in
+                defer { isLoading = false; loadingTask = nil }
+                do {
+                    let loaded = try await Task.detached(priority: .utility) {
+                        var records = Array(try JSONDecoder().decode([CleanRecord].self, from: data).prefix(300))
+                        for ri in records.indices where records[ri].detailPages == nil {
+                            guard let entries = records[ri].entries else { continue }
+                            let pages = max(1, (entries.count + 999) / 1000)
+                            for page in 0..<pages {
+                                let start = page * 1000
+                                try Self.writePage(Array(entries[start..<min(start + 1000, entries.count)]), id: records[ri].id, page: page, root: root)
+                            }
+                            records[ri].pendingBytes = entries.filter { $0.status == .trashed }.reduce(0) { $0 + $1.bytes }
+                            records[ri].detailPages = pages
+                            records[ri].entries = nil
+                            records[ri].loadedPage = nil
+                        }
+                        return (records, try JSONEncoder().encode(records))
+                    }.value
+                    records = loaded.0
+                    defaults.set(loaded.1, forKey: Self.key)
+                } catch { persistenceError = "Cleanup history could not be loaded: " + error.localizedDescription }
+            }
         }
     }
 
-    func add(bytes: Int64, items: Int, kind: String) {
-        guard bytes > 0 || items > 0 else { return }
-        records.insert(CleanRecord(date: Date(), bytes: bytes, items: items, kind: kind, reclaimedBytes: bytes, movedBytes: 0), at: 0)
-        records = Array(records.prefix(300))
-        save()
+    @MainActor
+    func ready() async { await loadingTask?.value }
+
+    private struct ErasedKey: Hashable {
+        var path: String
+        var identity: FileIdentity?
     }
 
-    func add(_ result: CleanupWorker.Result, kind: String) {
+    @MainActor
+    func add(_ result: CleanupWorker.Result, kind: String) async {
+        await ready()
         guard !result.entries.isEmpty else { return }
-        for entry in result.entries where entry.status == .erased {
-            for ri in records.indices {
-                guard let entries = records[ri].entries else { continue }
-                for ei in entries.indices where entries[ei].status == .trashed
-                    && entries[ei].trashPath == entry.originalPath
-                    && entries[ei].identity == entry.identity {
-                    records[ri].entries?[ei].status = .erased
+        detailGeneration = UUID()
+        let previous = records
+        let root = historyDirectory
+        do {
+            let updated = try await Task.detached(priority: .utility) {
+                var records = previous
+                let erased = Set(result.entries.filter { $0.status == .erased }.map { ErasedKey(path: $0.originalPath, identity: $0.identity) })
+                for ri in records.indices {
+                    if records[ri].detailPages == nil && records[ri].entries == nil { continue }
+                    var pending: Int64 = 0
+                    for page in 0..<(records[ri].detailPages ?? 1) {
+                        var entries = try Self.readPage(records[ri], page: page, root: root)
+                        var changed = false
+                        for ei in entries.indices where entries[ei].status == .trashed {
+                            if erased.contains(ErasedKey(path: entries[ei].trashPath ?? "", identity: entries[ei].identity)) {
+                                entries[ei].status = .erased
+                                changed = true
+                            } else { pending += entries[ei].bytes }
+                        }
+                        if changed || records[ri].detailPages == nil { try Self.writePage(entries, id: records[ri].id, page: page, root: root) }
+                    }
+                    records[ri].pendingBytes = pending
+                    records[ri].detailPages = records[ri].detailPages ?? 1
+                    records[ri].entries = nil
+                    records[ri].loadedPage = nil
                 }
-            }
+                let pages = max(1, (result.entries.count + 999) / 1000)
+                let record = CleanRecord(date: Date(), bytes: result.bytes, items: result.removed, kind: kind,
+                    reclaimedBytes: result.bytes - result.trashed, movedBytes: result.trashed,
+                    detailPages: pages, pendingBytes: result.trashed)
+                for page in 0..<pages {
+                    let start = page * 1000
+                    try Self.writePage(Array(result.entries[start..<min(start + 1000, result.entries.count)]), id: record.id, page: page, root: root)
+                }
+                records.insert(record, at: 0)
+                records = Array(records.prefix(300))
+                return (records, try JSONEncoder().encode(records))
+            }.value
+            detailGeneration = UUID()
+            records = Array(updated.0.prefix(300))
+            defaults.set(updated.1, forKey: Self.key)
+            persistenceError = nil
+        } catch {
+            // Keep recovery details in memory if storage failed; never silently discard them.
+            records.insert(CleanRecord(date: Date(), bytes: result.bytes, items: result.removed, kind: kind,
+                entries: result.entries, reclaimedBytes: result.bytes - result.trashed, movedBytes: result.trashed), at: 0)
+            persistenceError = "Cleanup history could not be saved: " + error.localizedDescription
         }
-        records.insert(CleanRecord(date: Date(), bytes: result.bytes, items: result.removed, kind: kind,
-            entries: result.entries, reclaimedBytes: result.bytes - result.trashed, movedBytes: result.trashed), at: 0)
-        records = Array(records.prefix(300))
-        save()
     }
 
-    func markRestored(_ entryID: UUID) {
-        for ri in records.indices {
-            if let ei = records[ri].entries?.firstIndex(where: { $0.id == entryID }) {
-                records[ri].entries?[ei].status = .restored
-            }
+    private static func pageURL(_ id: UUID, page: Int, root: URL) -> URL {
+        root.appendingPathComponent(id.uuidString + "-\(page).json")
+    }
+
+    private static func readPage(_ record: CleanRecord, page: Int, root: URL) throws -> [CleanupEntry] {
+        guard record.detailPages != nil else { return record.entries ?? [] }
+        return try JSONDecoder().decode([CleanupEntry].self, from: Data(contentsOf: pageURL(record.id, page: page, root: root)))
+    }
+
+    private static func writePage(_ entries: [CleanupEntry], id: UUID, page: Int, root: URL) throws {
+        _ = try DirectoryHandle(root, create: true)
+        try JSONEncoder().encode(entries).write(to: pageURL(id, page: page, root: root), options: [.atomic])
+    }
+
+    @MainActor
+    func loadDetails(_ id: UUID, page: Int = 0) async {
+        await ready()
+        guard let record = records.first(where: { $0.id == id }), page >= 0, page < (record.detailPages ?? 1) else { return }
+        let generation = detailGeneration
+        let root = historyDirectory
+        do {
+            let entries = try await Task.detached(priority: .utility) { try Self.readPage(record, page: page, root: root) }.value
+            guard generation == detailGeneration, let index = records.firstIndex(where: { $0.id == id }) else { return }
+            for ri in records.indices where records[ri].detailPages != nil { records[ri].entries = nil; records[ri].loadedPage = nil }
+            records[index].entries = entries
+            records[index].loadedPage = page
+        } catch {
+            if generation == detailGeneration { persistenceError = "History details could not be read: " + error.localizedDescription }
         }
-        save()
+    }
+
+    @MainActor
+    func markRestored(_ entryID: UUID) async {
+        await ready()
+        detailGeneration = UUID()
+        let previous = records
+        let root = historyDirectory
+        do {
+            let updated = try await Task.detached(priority: .utility) {
+                var records = previous
+                for ri in records.indices {
+                    var pending: Int64 = 0
+                    for page in 0..<(records[ri].detailPages ?? 1) {
+                        var entries = try Self.readPage(records[ri], page: page, root: root)
+                        if let ei = entries.firstIndex(where: { $0.id == entryID }) {
+                            entries[ei].status = .restored
+                            try Self.writePage(entries, id: records[ri].id, page: page, root: root)
+                            if records[ri].loadedPage == page || records[ri].detailPages == nil { records[ri].entries = entries }
+                        }
+                        pending += entries.filter { $0.status == .trashed }.reduce(0) { $0 + $1.bytes }
+                    }
+                    records[ri].pendingBytes = pending
+                }
+                var summaries = records
+                for ri in summaries.indices where summaries[ri].detailPages != nil { summaries[ri].entries = nil; summaries[ri].loadedPage = nil }
+                return (records, try JSONEncoder().encode(summaries))
+            }.value
+            detailGeneration = UUID()
+            records = Array(updated.0.prefix(300))
+            defaults.set(updated.1, forKey: Self.key)
+        } catch { persistenceError = "The file was restored, but its history could not be saved: " + error.localizedDescription }
     }
 
     var pendingTrashBytes: Int64 {
-        records.flatMap { $0.entries ?? [] }.filter { $0.status == .trashed }.reduce(0) { $0 + $1.bytes }
-    }
-
-    private func save() {
-        guard let data = try? JSONEncoder().encode(records) else { return }
-        defaults.set(data, forKey: Self.key)
+        records.reduce(0) { $0 + ($1.pendingBytes ?? $1.entries?.filter { $0.status == .trashed }.reduce(0) { $0 + $1.bytes } ?? 0) }
     }
 
     // MARK: - Totals

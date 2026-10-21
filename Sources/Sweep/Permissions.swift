@@ -26,6 +26,7 @@ final class Permissions {
     var fullDisk: State = .unknown
     var automation: State = .unknown
     var folders: State = .unknown
+    @ObservationIgnored private var pendingRefresh: Task<Void, Never>?
 
     var items: [Item] {
         [
@@ -52,13 +53,20 @@ final class Permissions {
     // MARK: - Checking
 
     func refresh() {
-        fullDisk = FileUtils.hasFullDiskAccess() ? .granted : .denied
-        folders = canReadUserFolders() ? .granted : .denied
-        automation = automationState()
+        guard pendingRefresh == nil else { return }
+        pendingRefresh = Task {
+            let result = await Task.detached(priority: .utility) {
+                (FileUtils.hasFullDiskAccess(), Self.canReadUserFolders(), Self.automationState())
+            }.value
+            fullDisk = result.0 ? .granted : .denied
+            folders = result.1 ? .granted : .denied
+            automation = result.2
+            pendingRefresh = nil
+        }
     }
 
     /// Reading one entry from each protected folder is enough to know whether we are allowed in.
-    private func canReadUserFolders() -> Bool {
+    private nonisolated static func canReadUserFolders() -> Bool {
         ["Downloads", "Documents", "Desktop"].allSatisfy { name in
             let url = FileUtils.home.appending(path: name)
             guard FileUtils.exists(url) else { return true }
@@ -68,7 +76,7 @@ final class Permissions {
 
     /// Asks System Events for something trivial. Success means Automation is granted;
     /// a non-zero exit means it is not. Kept on a short leash so a missing grant cannot hang.
-    private func automationState() -> State {
+    private nonisolated static func automationState() -> State {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
         process.arguments = ["-e", "tell application \"System Events\" to return name"]

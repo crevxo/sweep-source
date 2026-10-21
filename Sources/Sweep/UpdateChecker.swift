@@ -4,16 +4,14 @@ import Security
 
 /// Checks GitHub Releases for a newer build, and swaps the app over if the user asks.
 ///
-/// Sweep is unsigned and distributed as a zip, so there is no Sparkle and no notarisation to
-/// lean on. That rules out anything silent: nothing is downloaded until the user presses
-/// Update, and the running app is only replaced after it has quit. Every failure here is
-/// swallowed — an update check must never delay or block opening the app.
+/// Downloads require an explicit request and a stable signing identity. The running app
+/// is only replaced after it has quit. A failed check never delays opening the app.
 @Observable
 @MainActor
 final class UpdateChecker {
 
-    private static let repository = "crevxo/sweep"
-    private static let latestReleaseURL = URL(
+    private nonisolated static let repository = "crevxo/sweep"
+    private nonisolated static let latestReleaseURL = URL(
         string: "https://api.github.com/repos/\(repository)/releases/latest"
     )!
 
@@ -31,9 +29,11 @@ final class UpdateChecker {
     var available: Update?
     var stage: Stage = .idle
     var dismissed = false
+    @ObservationIgnored var canInstall: () -> Bool = { true }
+    var isInstalling: Bool { stage == .downloading || stage == .installing }
 
     /// The version this build reports, from Info.plist.
-    static var currentVersion: String {
+    nonisolated static var currentVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
     }
 
@@ -47,7 +47,7 @@ final class UpdateChecker {
         }
     }
 
-    private static func fetchLatest() async -> Update? {
+    private nonisolated static func fetchLatest() async -> Update? {
         var request = URLRequest(url: latestReleaseURL)
         request.timeoutInterval = 10
         // GitHub asks for an explicit Accept header; no token, no identifying information.
@@ -74,7 +74,7 @@ final class UpdateChecker {
     }
 
     /// Compares "v1.2" style tags numerically, so v1.10 correctly beats v1.9.
-    static func isNewer(_ tag: String, than current: String) -> Bool {
+    nonisolated static func isNewer(_ tag: String, than current: String) -> Bool {
         func parts(_ text: String) -> [Int] {
             text.drop(while: { !$0.isNumber })
                 .split(separator: ".")
@@ -91,19 +91,28 @@ final class UpdateChecker {
 
     // MARK: - Installing
 
-    func install() {
-        guard let update = available else { return }
-        stage = .downloading
+    nonisolated static func acceptsDownloadedVersion(_ actual: String, advertised: String, current: String) -> Bool {
+        isNewer(actual, than: current) && !isNewer(actual, than: advertised) && !isNewer(advertised, than: actual)
+    }
 
+    func install() {
+        guard let update = available, canInstall(), !isInstalling else { return }
+        stage = .downloading
         Task {
+            var package: UpdateInstaller.Package?
             do {
-                let unpacked = try await Self.downloadAndUnpack(update.downloadURL)
+                package = try await Self.downloadAndUnpack(update)
+                guard let package, canInstall() else { throw Failure(message: "Finish the active operation before updating.") }
                 stage = .installing
-                try Self.handOverToSwapScript(newApp: unpacked)
-                // The script waits for this process to exit before touching anything.
+                try Self.handOverToInstaller(package, version: update.version)
                 NSApplication.shared.terminate(nil)
             } catch {
-                stage = .failed((error as? Failure)?.message ?? "Update failed.")
+                if let package {
+                    _ = await Task.detached(priority: .utility) {
+                        try? SafeFileOperations.discardPrivateDirectory(package.scratch, identity: package.scratchIdentity)
+                    }.value
+                }
+                stage = .failed((error as? Failure)?.message ?? error.localizedDescription)
             }
         }
     }
@@ -112,187 +121,69 @@ final class UpdateChecker {
         var message: String
     }
 
-    private static func downloadAndUnpack(_ url: URL) async throws -> URL {
-        let scratch = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appending(path: "SweepUpdate-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
-
-        var request = URLRequest(url: url)
+    private nonisolated static func downloadAndUnpack(_ update: Update) async throws -> UpdateInstaller.Package {
+        let requirement = try UpdateInstaller.runningRequirement()
+        let temporaryRoot = try SafeFileOperations.temporaryDirectory()
+        let scratch = try DirectoryHandle(temporaryRoot).makePrivateDirectory()
+        guard let identity = scratch.identity else { throw Failure(message: "Could not identify the update folder.") }
+        var handedOff = false
+        defer { if !handedOff { try? SafeFileOperations.discardPrivateDirectory(scratch.url, identity: identity) } }
+        var request = URLRequest(url: update.downloadURL)
         request.timeoutInterval = 120
-        guard let (temporary, response) = try? await URLSession.shared.download(for: request),
-              let http = response as? HTTPURLResponse, http.statusCode == 200
-        else { throw Failure(message: "Could not download the update.") }
-
-        let archive = scratch.appending(path: "update.zip")
+        let (temporary, response) = try await URLSession.shared.download(for: request)
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+            try? FileManager.default.removeItem(at: temporary)
+            throw Failure(message: "Could not download the update.")
+        }
+        let archive = scratch.url.appending(path: "update.zip")
         try FileManager.default.moveItem(at: temporary, to: archive)
-
+        let unpacked = try scratch.makePrivateDirectory()
         let unzip = Process()
         unzip.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
-        unzip.arguments = ["-x", "-k", archive.path, scratch.path]
+        unzip.arguments = ["-x", "-k", archive.path, unpacked.url.path]
         unzip.standardOutput = FileHandle.nullDevice
         unzip.standardError = FileHandle.nullDevice
         try unzip.run()
         unzip.waitUntilExit()
-        guard unzip.terminationStatus == 0 else {
-            throw Failure(message: "The downloaded file was not a readable zip.")
-        }
-
-        guard let app = findApp(in: scratch) else {
-            throw Failure(message: "No app was found inside the download.")
-        }
-        guard isWellFormed(app) else {
-            throw Failure(message: "The downloaded app looks incomplete.")
-        }
-        guard isSignedLikeThisApp(app) else {
-            throw Failure(message: "The download is not signed the way Sweep is, so it was not installed.")
-        }
-        return app
+        guard unzip.terminationStatus == 0 else { throw Failure(message: "The downloaded file was not a readable zip.") }
+        guard let app = findApp(in: unpacked.url) else { throw Failure(message: "No app was found inside the download.") }
+        try UpdateInstaller.validate(app, requirement: requirement, version: update.version, current: currentVersion,
+                                     identifier: Bundle.main.bundleIdentifier ?? "com.santiago.sweep")
+        handedOff = true
+        return UpdateInstaller.Package(app: app, scratch: scratch.url, scratchIdentity: identity)
     }
 
-    private static func findApp(in directory: URL) -> URL? {
+    private nonisolated static func findApp(in directory: URL) -> URL? {
         guard let entries = try? FileManager.default.contentsOfDirectory(
             at: directory, includingPropertiesForKeys: nil
         ) else { return nil }
 
-        if let direct = entries.first(where: { $0.pathExtension == "app" }) { return direct }
+        if let direct = entries.first(where: { $0.pathExtension == "app" && FileSnapshot.read($0)?.isDirectory == true && FileSnapshot.read($0)?.isSymlink == false }) { return direct }
         // ditto sometimes unpacks into a nested folder rather than the root.
-        for entry in entries where entry.hasDirectoryPath {
+        for entry in entries where FileSnapshot.read(entry)?.isDirectory == true && FileSnapshot.read(entry)?.isSymlink == false {
             if let nested = try? FileManager.default.contentsOfDirectory(
                 at: entry, includingPropertiesForKeys: nil
-            ), let app = nested.first(where: { $0.pathExtension == "app" }) {
+            ), let app = nested.first(where: { $0.pathExtension == "app" && FileSnapshot.read($0)?.isDirectory == true && FileSnapshot.read($0)?.isSymlink == false }) {
                 return app
             }
         }
         return nil
     }
 
-    /// A bundle is only worth swapping in if it has the parts that make it launchable and
-    /// actually claims to be Sweep.
-    /// The download must satisfy this running app's own designated requirement, which pins
-    /// it to the same signing certificate. Quarantine is cleared during the swap, so without
-    /// this anyone able to publish a release could install whatever they liked.
-    private static func isSignedLikeThisApp(_ app: URL) -> Bool {
-        var me: SecCode?
-        var meStatic: SecStaticCode?
-        var requirement: SecRequirement?
-        var downloaded: SecStaticCode?
-        guard SecCodeCopySelf([], &me) == errSecSuccess, let me,
-              SecCodeCopyStaticCode(me, [], &meStatic) == errSecSuccess, let meStatic,
-              SecCodeCopyDesignatedRequirement(meStatic, [], &requirement) == errSecSuccess, let requirement,
-              SecStaticCodeCreateWithPath(app as CFURL, [], &downloaded) == errSecSuccess, let downloaded
-        else { return false }
-        let flags = SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSCheckNestedCode | kSecCSStrictValidate)
-        return SecStaticCodeCheckValidity(downloaded, flags, requirement) == errSecSuccess
-    }
-
-    private static func isWellFormed(_ app: URL) -> Bool {
-        let fileManager = FileManager.default
-        let infoPlist = app.appending(path: "Contents/Info.plist")
-        guard fileManager.fileExists(atPath: infoPlist.path),
-              let data = try? Data(contentsOf: infoPlist),
-              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
-              plist["CFBundleIdentifier"] as? String == Bundle.main.bundleIdentifier,
-              let executable = plist["CFBundleExecutable"] as? String
-        else { return false }
-
-        let binary = app.appending(path: "Contents/MacOS/\(executable)")
-        return fileManager.isExecutableFile(atPath: binary.path)
-    }
-
-    /// The running binary cannot overwrite itself, so the swap is handed to a small script
-    /// that waits for this process to exit first. The old bundle is kept as a backup until the
-    /// replacement is in place and has launched successfully.
-    private static func handOverToSwapScript(newApp: URL) throws {
-        let target = Bundle.main.bundleURL
-        let script = newApp.deletingLastPathComponent().appending(path: "swap.sh")
-        let executable = Bundle.main.executableURL?.lastPathComponent ?? "Sweep"
-        let processID = ProcessInfo.processInfo.processIdentifier
-        let targetPath = shellQuote(target.path)
-        let newAppPath = shellQuote(newApp.path)
-        let scratchPath = shellQuote(newApp.deletingLastPathComponent().path)
-        let executableName = shellQuote(executable)
-
-        let body = """
-        #!/bin/sh
-        # Wait for Sweep to quit, then perform a recoverable swap.
-        while kill -0 \(processID) 2>/dev/null; do sleep 0.3; done
-        sleep 0.5
-
-        target=\(targetPath)
-        new_app=\(newAppPath)
-        scratch=\(scratchPath)
-        backup="${target}.previous.$$"
-        executable_name=\(executableName)
-        executable="$target/Contents/MacOS/$executable_name"
-        had_old=0
-
-        restore_old() {
-            rm -rf "$target" 2>/dev/null || true
-            if [ "$had_old" -eq 1 ] && [ -e "$backup" ]; then
-                mv "$backup" "$target" 2>/dev/null || true
-            fi
-        }
-
-        # Keep the old version until the replacement has passed every check below.
-        if [ -e "$target" ]; then
-            mv "$target" "$backup" || exit 1
-            had_old=1
-        fi
-
-        if ! mv "$new_app" "$target"; then
-            restore_old
-            exit 1
-        fi
-
-        # Moving a directory is not enough: confirm the bundle and executable are present.
-        if [ ! -f "$target/Contents/Info.plist" ] || [ ! -x "$executable" ]; then
-            restore_old
-            exit 1
-        fi
-
-        # Unsigned builds arrive quarantined; clearing it avoids a spurious warning.
-        xattr -cr "$target" 2>/dev/null || true
-        if ! open "$target"; then
-            restore_old
-            exit 1
-        fi
-
-        # Do not discard the backup until the replacement process is actually running.
-        started=0
-        attempt=0
-        while [ "$attempt" -lt 40 ]; do
-            if pgrep -f "$executable" >/dev/null 2>&1; then
-                started=1
-                break
-            fi
-            sleep 0.25
-            attempt=$((attempt + 1))
-        done
-
-        if [ "$started" -ne 1 ]; then
-            restore_old
-            open "$target" 2>/dev/null || true
-            exit 1
-        fi
-
-        if [ "$had_old" -eq 1 ]; then rm -rf "$backup"; fi
-        rm -rf "$scratch"
-        """
-
-        try body.write(to: script, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
-
+    private static func handOverToInstaller(_ package: UpdateInstaller.Package, version: String) throws {
+        guard let executable = Bundle.main.executableURL,
+              let snapshot = FileSnapshot.read(Bundle.main.bundleURL) else { throw Failure(message: "Could not identify the installed app.") }
+        let request = UpdateInstaller.Handoff(app: package.app, scratch: package.scratch,
+            scratchIdentity: package.scratchIdentity, target: Bundle.main.bundleURL, targetSnapshot: snapshot,
+            version: version, parentPID: ProcessInfo.processInfo.processIdentifier)
+        let file = package.scratch.appending(path: "handoff.json")
+        try JSONEncoder().encode(request).write(to: file, options: [.atomic])
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = [script.path]
-        try process.run()   // deliberately not waited on; it outlives this process
+        process.executableURL = executable
+        process.arguments = ["--finish-update", file.path]
+        try process.run()
     }
 
-    /// Quotes a path before putting it in the temporary shell script. This also handles a
-    /// user's home or app path containing an apostrophe.
-    private static func shellQuote(_ value: String) -> String {
-        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
-    }
 }
 
 /// A quiet strip at the top of the window. Never modal, never shown twice in a launch.
@@ -344,6 +235,7 @@ struct UpdateBanner: View {
                             .background(Capsule().fill(.white.opacity(0.22)))
                     }
                     .buttonStyle(.plain)
+                    .disabled(!updater.canInstall())
 
                     Button { updater.dismissed = true } label: {
                         Text("Later")
@@ -351,6 +243,10 @@ struct UpdateBanner: View {
                             .foregroundStyle(.white.opacity(0.7))
                     }
                     .buttonStyle(.plain)
+                } else if case .failed = updater.stage {
+                    Button("Download manually") {
+                        NSWorkspace.shared.open(URL(string: "https://github.com/crevxo/sweep/releases/latest")!)
+                    }.buttonStyle(.plain)
                 } else if case .downloading = updater.stage {
                     ProgressView().controlSize(.small)
                 }
