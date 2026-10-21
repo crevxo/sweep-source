@@ -281,10 +281,12 @@ private struct TrashTile: View {
                 .foregroundStyle(model.stats.trashSize > 1_073_741_824
                                  ? Color(hex: 0xFFC24B) : .white.opacity(0.75))
 
-            Text(model.stats.trashSize > 0 ? "waiting to be reclaimed" : "nothing to reclaim")
+            Text(model.trashNote ?? (model.stats.trashSize > 0 ? "waiting to be reclaimed" : "nothing to reclaim"))
                 .font(.system(size: 10.5))
-                .foregroundStyle(.white.opacity(0.45))
+                .foregroundStyle(model.trashNote == nil ? .white.opacity(0.45) : Color(hex: 0xFFC24B))
+                // One line: the panel is a fixed height, so the tile must not grow.
                 .lineLimit(1)
+                .help(model.trashNote ?? "")
 
             Spacer(minLength: 0)
 

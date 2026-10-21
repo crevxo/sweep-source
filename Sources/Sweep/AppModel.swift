@@ -943,8 +943,16 @@ final class AppModel {
     }
 
     /// Used by the finish screen so the reclaimed space becomes real.
+    /// One line under the menu bar's Trash tile saying how the last empty went. The finish
+    /// screen lives in the main window, which is usually closed when this button is used.
+    var trashNote: String?
+
     func emptyTrash() {
-        guard !isEmptyingTrash, !isCleaning, restoringEntry == nil, !updater.isInstalling, !activity.isLoading, activity.persistenceError == nil, scanningSection == nil else { return }
+        guard !isEmptyingTrash, !isCleaning, restoringEntry == nil, !updater.isInstalling, !activity.isLoading, activity.persistenceError == nil, scanningSection == nil else {
+            trashNote = "Busy, try again shortly"
+            return
+        }
+        trashNote = nil
         isEmptyingTrash = true
         isCleaning = true
         cleanupStopRequested = false
@@ -981,6 +989,25 @@ final class AppModel {
             cleanupStop = nil
             refreshDiskNumbers()
             if result.removed > 0 { Sound.removed() }
+            // Items installers put in the Trash are often owned by the system (an old Word.app,
+            // say), and Sweep cannot erase those without a password. Finder can, and asks for
+            // it itself, so the job is handed over rather than silently left half done.
+            let locked = result.entries.filter { $0.status == .failed && $0.message?.localizedCaseInsensitiveContains("permission") == true }
+            if !locked.isEmpty {
+                // Short enough for one line in the menu bar tile; the full reason is on hover.
+                trashNote = "Finder needs your password"
+                Task.detached {
+                    let finder = Process()
+                    finder.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+                    finder.arguments = ["-e", "tell application \"Finder\" to empty trash"]
+                    try? finder.run()
+                    finder.waitUntilExit()
+                    await MainActor.run { self.stats.sampleTrash() }
+                }
+            } else if !result.failures.isEmpty {
+                trashNote = "Some items could not be removed"
+            }
+            stats.sampleTrash()
             invalidateOtherSections()
             completion = CleanupSummary(freed: result.bytes, itemCount: result.removed, freeBefore: before,
                 freeAfter: freeSpace, verb: "Emptied Trash",

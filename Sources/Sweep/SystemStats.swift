@@ -123,7 +123,7 @@ final class SystemStats {
     }
 
     /// Walking the Trash is a disk crawl, so it runs off the main thread on the slow cadence.
-    private func sampleTrash() {
+    func sampleTrash() {
         guard !samplingTrash else { return }
         samplingTrash = true
         Task {
