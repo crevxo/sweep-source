@@ -360,18 +360,10 @@ enum OrphanScanner {
 
     /// A .dmg or .pkg whose app is already installed has done its job.
     private static func findRedundantInstallers(appNames: Set<String>) -> [ScanItem] {
-        let downloads = h.appending(path: "Downloads")
-        guard FileUtils.exists(downloads) else { return [] }
-
         var found: [ScanItem] = []
-        for file in SafetyList.filtered(FileUtils.children(of: downloads, includeHidden: false)) {
-            let ext = file.pathExtension.lowercased()
-            guard ext == "dmg" || ext == "pkg" else { continue }
-
-            let stem = normalise(file.deletingPathExtension().lastPathComponent)
-            guard let match = appNames.first(where: { name in
-                name.count >= 4 && (stem.hasPrefix(name) || stem == name)
-            }) else { continue }
+        for file in FileUtils.installerFiles() {
+            let stem = installerStem(file.deletingPathExtension().lastPathComponent)
+            guard stem.count >= 4, let match = appNames.first(where: { $0 == stem }) else { continue }
 
             let size = FileUtils.size(of: file)
             guard size > 0 else { continue }
@@ -385,6 +377,21 @@ enum OrphanScanner {
             ))
         }
         return found.sorted { $0.size > $1.size }
+    }
+
+    /// Words installer names add around the app's own name.
+    private static let installerNoise: Set<String> = [
+        "install", "installer", "setup", "mac", "macos", "osx", "darwin", "universal",
+        "arm", "arm64", "aarch64", "x64", "x86", "intel", "apple", "silicon", "latest", "release"
+    ]
+
+    /// "Install_ChatGPT_Atlas.dmg" -> "chatgptatlas", "Discord 0.0.309.dmg" -> "discord".
+    /// Whole words are compared, so ChatGPT Atlas's installer is not mistaken for ChatGPT's.
+    static func installerStem(_ name: String) -> String {
+        name.lowercased()
+            .split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+            .filter { word in !installerNoise.contains(String(word)) && !word.contains(where: \.isNumber) }
+            .joined()
     }
 
     /// Strips version numbers, spaces and punctuation so "Discord 0.0.309.dmg" matches "Discord".

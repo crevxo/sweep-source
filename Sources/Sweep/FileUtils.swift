@@ -109,6 +109,61 @@ enum FileUtils {
     }
 
     /// Immediate children of a directory, skipping the ones macOS hides for good reason.
+    /// Every .dmg, .pkg and .iso in the user's files. Spotlight finds them wherever they were
+    /// saved; Downloads, Desktop and Documents are also walked directly in case it comes back
+    /// empty. Library, the Trash, Developer, and anything inside a git repository (your own
+    /// build output) are left out.
+    static func installerFiles() -> [URL] {
+        let wanted: Set<String> = ["dmg", "pkg", "iso"]
+        var found = Set<URL>()
+
+        let query = Process()
+        query.executableURL = URL(fileURLWithPath: "/usr/bin/mdfind")
+        query.arguments = ["-onlyin", home.path,
+                           "kMDItemFSName == '*.dmg'c || kMDItemFSName == '*.pkg'c || kMDItemFSName == '*.iso'c"]
+        let pipe = Pipe()
+        query.standardOutput = pipe
+        query.standardError = FileHandle.nullDevice
+        if (try? query.run()) != nil {
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            query.waitUntilExit()
+            for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
+                found.insert(URL(fileURLWithPath: String(line)).standardizedFileURL)
+            }
+        }
+        for folder in ["Downloads", "Desktop", "Documents"] {
+            guard let walker = FileManager.default.enumerator(
+                at: home.appending(path: folder), includingPropertiesForKeys: nil,
+                options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { continue }
+            for case let url as URL in walker {
+                if walker.level > 3 { walker.skipDescendants(); continue }
+                if wanted.contains(url.pathExtension.lowercased()) { found.insert(url.standardizedFileURL) }
+            }
+        }
+
+        let homePath = home.standardizedFileURL.path
+        let skipped = ["Library", ".Trash", "Developer"].map { homePath + "/" + $0 + "/" }
+        return SafetyList.filtered(found.filter { url in
+            let path = url.path
+            return wanted.contains(url.pathExtension.lowercased())
+                && path.hasPrefix(homePath + "/")
+                && !skipped.contains(where: { path.hasPrefix($0) })
+                && !path.contains(".app/")
+                && !insideGitRepository(url)
+                && (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true
+        }).sorted { $0.path < $1.path }
+    }
+
+    private static func insideGitRepository(_ url: URL) -> Bool {
+        var folder = url.deletingLastPathComponent().standardizedFileURL
+        let homePath = home.standardizedFileURL.path
+        while folder.path.count > homePath.count {
+            if exists(folder.appending(path: ".git")) { return true }
+            folder = folder.deletingLastPathComponent()
+        }
+        return false
+    }
+
     static func children(of url: URL, includeHidden: Bool = true) -> [URL] {
         let opts: FileManager.DirectoryEnumerationOptions = includeHidden ? [] : [.skipsHiddenFiles]
         let items = (try? FileManager.default.contentsOfDirectory(

@@ -377,4 +377,13 @@ final class AuditRegressionTests: XCTestCase {
         let summaries = try JSONDecoder().decode([CleanRecord].self, from: XCTUnwrap(defaults.data(forKey: "sweep.activity.records")))
         XCTAssertNil(summaries[0].entries)
     }
+
+    /// Installer names are matched on whole words, so a different app with a longer name
+    /// is never reported as "already installed".
+    func testInstallerNamesMatchOnlyTheirOwnApp() {
+        XCTAssertEqual(OrphanScanner.installerStem("Discord 0.0.309"), "discord")
+        XCTAssertEqual(OrphanScanner.installerStem("Install_ChatGPT_Atlas"), "chatgptatlas")
+        XCTAssertEqual(OrphanScanner.installerStem("Spotify-Installer-arm64"), "spotify")
+        XCTAssertNotEqual(OrphanScanner.installerStem("Install_ChatGPT_Atlas"), "chatgpt")
+    }
 }

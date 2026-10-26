@@ -10,8 +10,8 @@ enum JunkSource {
     case olderThan(URL, days: Int, minSize: Int64)
     /// Interrupted browser downloads, which are dead weight the moment they stop.
     case partialDownloads(URL)
-    /// Files directly inside a folder whose extension is one of these.
-    case matchingExtensions(URL, [String])
+    /// Disk images and packages anywhere in your files, not just the top of Downloads.
+    case installers
 }
 
 struct JunkRule {
@@ -199,7 +199,7 @@ enum JunkScanner {
                 name: "Installer Files",
                 icon: "shippingbox.fill",
                 note: "Disk images and packages. Off by default.",
-                sources: [.matchingExtensions(h.appending(path: "Downloads"), ["dmg", "pkg", "iso"])],
+                sources: [.installers],
                 onByDefault: false
             ),
             JunkRule(
@@ -297,11 +297,8 @@ enum JunkScanner {
                         ))
                     }
 
-                case .matchingExtensions(let dir, let extensions):
-                    guard FileUtils.exists(dir) else { continue }
-                    let wanted = Set(extensions.map { $0.lowercased() })
-                    for child in SafetyList.filtered(FileUtils.children(of: dir, includeHidden: false)) {
-                        guard wanted.contains(child.pathExtension.lowercased()) else { continue }
+                case .installers:
+                    for child in FileUtils.installerFiles() {
                         let size = FileUtils.size(of: child)
                         guard size > 0 else { continue }
                         items.append(ScanItem(
