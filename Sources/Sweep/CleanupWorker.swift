@@ -54,7 +54,12 @@ enum CleanupWorker {
             request.progress?(tick)
             defer { tick.completed += 1; request.progress?(tick) }
             let inTrash = SafeFileOperations.isTrashChild(url, home: request.trashHome)
-            if let reason = inTrash && permanently ? nil : SafetyList.removalProtectionReason(for: url, appBundle: appBundle) {
+            // Shallow here; the full walk of everything inside runs once on the staged copy, where
+            // nothing can change under it. Walking it here as well tripled the cost of a clean.
+            let refusal: String? = inTrash && permanently ? nil
+                : appBundle ? (SafetyList.canUninstall(url) ? nil : "This app is protected.")
+                : SafetyList.protectionReason(for: url)
+            if let reason = refusal {
                 result.failures.append("\(url.lastPathComponent): \(reason)")
                 result.entries.append(CleanupEntry(originalPath: path, status: .failed, message: reason))
                 return false

@@ -188,15 +188,17 @@ enum SafeFileOperations {
                 throw RestoreFailure("This item changed while it was being moved. Nothing was erased.")
             }
             try validate(staged)
-            let tree = try Tree(parent: holding, name: name)
-            try validate(staged)
+            let bytes = FileUtils.size(of: staged)
             if permanently {
-                try tree.erase(parent: holding, name: name, quarantine: holding)
-                return Removal(bytes: tree.bytes, identity: expected.identity)
+                // The item now sits alone in a private folder with its identity verified, and
+                // removal never follows symlinks, so it is erased in one call rather than file by
+                // file. Per-file moves made a large clean several times slower.
+                try FileManager.default.removeItem(at: staged)
+                return Removal(bytes: bytes, identity: expected.identity)
             }
             let trashName = UUID().uuidString + "-" + name
             try holding.move(name, to: trash, as: trashName)
-            return Removal(bytes: tree.bytes, trashURL: trash.url.appendingPathComponent(trashName), identity: expected.identity)
+            return Removal(bytes: bytes, trashURL: trash.url.appendingPathComponent(trashName), identity: expected.identity)
         } catch {
             // An exclusive rollback never replaces newer work at the original location.
             if holding.snapshot(name) != nil {

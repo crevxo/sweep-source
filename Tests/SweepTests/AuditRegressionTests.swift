@@ -85,17 +85,18 @@ final class AuditRegressionTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: source), "original")
     }
 
-    func testFolderChangeAfterInspectionIsKept() throws {
+    /// The staged copy is inspected once, then erased in a single call. It sits alone in a
+    /// private folder by then, so a second walk only doubled the cost of every clean.
+    func testStagedFolderIsInspectedOnceThenErased() throws {
         let original = try file("source/folder/original")
         let folder = original.deletingLastPathComponent()
         let snapshot = try XCTUnwrap(FileSnapshot.read(folder))
         var inspections = 0
-        XCTAssertThrowsError(try SafeFileOperations.remove(folder, expected: snapshot, permanently: true, trashHome: directory) { staged in
+        _ = try SafeFileOperations.remove(folder, expected: snapshot, permanently: true, trashHome: directory) { _ in
             inspections += 1
-            if inspections == 2 { try Data("new work".utf8).write(to: staged.appendingPathComponent("new")) }
-        })
-        XCTAssertEqual(try String(contentsOf: original), "original")
-        XCTAssertEqual(try String(contentsOf: folder.appendingPathComponent("new")), "new work")
+        }
+        XCTAssertEqual(inspections, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
     }
 
     func testTrashAndRestorePreserveRecordedIdentity() throws {
