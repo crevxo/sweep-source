@@ -1,56 +1,91 @@
 import AppKit
 
-/// Flat single-colour mark: one glyph on one background, no gradient, no glow.
-/// Small sizes are where a Mac icon actually lives, and detail disappears there.
-func render(size: CGFloat) -> NSImage {
-    let image = NSImage(size: NSSize(width: size, height: size))
-    image.lockFocus()
+/// Sweep's mark: three blades sweeping out from one point, mirrored along the diagonal they
+/// lean on, in the app's Smart Care colours. Sources/Sweep/SweepMark.swift is the flat menu
+/// bar version of the same shape.
+func c(_ h: UInt32) -> NSColor {
+    NSColor(srgbRed: CGFloat(h >> 16 & 255) / 255, green: CGFloat(h >> 8 & 255) / 255, blue: CGFloat(h & 255) / 255, alpha: 1)
+}
 
-    let rect = NSRect(x: 0, y: 0, width: size, height: size)
-    let radius = size * 0.2237   // Apple's squircle ratio
-    NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).addClip()
+struct Palette {
+    var bgTop: NSColor, bgBottom: NSColor, glow: NSColor
+    var blades: [(NSColor, NSColor)]   // light end, dark end, darkest tone first
+}
 
-    NSColor(srgbRed: 0.42, green: 0.24, blue: 0.90, alpha: 1).setFill()
-    rect.fill()
+let smartCare = Palette(bgTop: c(0x8A2BC2), bgBottom: c(0x2E0B4C), glow: c(0xC65CFF),
+    blades: [(c(0xB46BF0), c(0x6A2AA8)), (c(0xE0B4FF), c(0xA056E0)), (c(0xFFFFFF), c(0xE6CCFF))])
 
-    let config = NSImage.SymbolConfiguration(pointSize: size * 0.5, weight: .semibold)
-    guard let symbol = NSImage(systemSymbolName: "sparkles", accessibilityDescription: nil)?
-        .withSymbolConfiguration(config) else {
-        image.unlockFocus()
-        return image
+func bladePath(_ o: CGPoint, _ e: CGPoint, bow: CGFloat, belly: CGFloat) -> CGPath {
+    let dx = e.x - o.x, dy = e.y - o.y, n = CGPoint(x: -dy, y: dx)
+    let a = CGPoint(x: o.x + dx * 0.5 + n.x * bow, y: o.y + dy * 0.5 + n.y * bow)
+    let b = CGPoint(x: o.x + dx * 0.5 + n.x * (bow + belly), y: o.y + dy * 0.5 + n.y * (bow + belly))
+    let p = CGMutablePath(); p.move(to: o)
+    p.addQuadCurve(to: e, control: a); p.addQuadCurve(to: o, control: b); p.closeSubpath()
+    return p
+}
+
+func draw(_ pal: Palette, _ ctx: CGContext, size s: CGFloat) {
+    let inset = s * 0.09, side = s - inset * 2
+    let rect = CGRect(x: inset, y: inset, width: side, height: side)
+    let tile = CGPath(roundedRect: rect, cornerWidth: side * 0.2237, cornerHeight: side * 0.2237, transform: nil)
+    let space = CGColorSpaceCreateDeviceRGB()
+    func grad(_ a: NSColor, _ b: NSColor) -> CGGradient {
+        CGGradient(colorsSpace: space, colors: [a.cgColor, b.cgColor] as CFArray, locations: [0, 1])!
     }
 
-    // Recolour the symbol to solid white by masking, since SF Symbols draw in their own colour.
-    let white = NSImage(size: symbol.size)
-    white.lockFocus()
-    NSColor.white.set()
-    NSRect(origin: .zero, size: symbol.size).fill(using: .sourceOver)
-    symbol.draw(at: .zero, from: .zero, operation: .destinationIn, fraction: 1)
-    white.unlockFocus()
+    // The tile sits on the desktop.
+    ctx.saveGState()
+    ctx.setShadow(offset: CGSize(width: 0, height: -s * 0.025), blur: s * 0.05, color: NSColor.black.withAlphaComponent(0.55).cgColor)
+    ctx.addPath(tile); ctx.setFillColor(pal.bgBottom.cgColor); ctx.fillPath()
+    ctx.restoreGState()
 
-    let target = NSRect(
-        x: (size - symbol.size.width) / 2,
-        y: (size - symbol.size.height) / 2,
-        width: symbol.size.width,
-        height: symbol.size.height
-    )
+    ctx.saveGState()
+    ctx.addPath(tile); ctx.clip()
+    ctx.drawLinearGradient(grad(pal.bgTop, pal.bgBottom), start: CGPoint(x: 0, y: rect.maxY), end: CGPoint(x: 0, y: rect.minY), options: [])
+    // Light pooled behind the mark.
+    let center = CGPoint(x: s * 0.56, y: s * 0.56)
+    ctx.drawRadialGradient(grad(pal.glow.withAlphaComponent(0.42), pal.glow.withAlphaComponent(0)),
+                           startCenter: center, startRadius: 0, endCenter: center, endRadius: side * 0.62, options: [])
 
-    // Glow first, as a soft halo behind the mark. The background itself stays flat —
-    // this is light coming off the glyph, not a gradient.
-    NSGraphicsContext.saveGraphicsState()
-    let glow = NSShadow()
-    glow.shadowColor = NSColor(srgbRed: 0.85, green: 0.75, blue: 1, alpha: 0.85)
-    glow.shadowBlurRadius = size * 0.11
-    glow.shadowOffset = .zero
-    glow.set()
-    white.draw(in: target, from: .zero, operation: .sourceOver, fraction: 1)
-    NSGraphicsContext.restoreGraphicsState()
+    // Blades, back to front, each throwing a shadow on the one behind it.
+    // Mirrored across the diagonal the mark leans on: the two outer blades are exact
+    // reflections of each other and the middle one is symmetrical about that line.
+    let o = CGPoint(x: s * 0.235, y: s * 0.235)
+    let topTip = CGPoint(x: s * 0.455, y: s * 0.825)
+    let mirror = CGAffineTransform(a: 0, b: 1, c: 1, d: 0, tx: 0, ty: 0)
+    let topPath = bladePath(o, topTip, bow: 0.26, belly: -0.48)
+    let tips = [topTip, CGPoint(x: s * 0.685, y: s * 0.685), CGPoint(x: topTip.y, y: topTip.x)]
+    let paths: [CGPath] = [topPath,
+                           bladePath(o, tips[1], bow: 0.25, belly: -0.50),
+                           topPath.copy(using: [mirror])!]
+    // Back to front, as (blade, tone): dark on top, lilac below, white in the middle.
+    let order = [(0, 0), (2, 1), (1, 2)]
+    for (i, tone) in order {
+        let path = paths[i]
+        ctx.saveGState()
+        ctx.setShadow(offset: CGSize(width: -s * 0.006, height: -s * 0.012), blur: s * 0.028, color: NSColor.black.withAlphaComponent(0.55).cgColor)
+        ctx.addPath(path); ctx.setFillColor(pal.blades[tone].1.cgColor); ctx.fillPath()
+        ctx.restoreGState()
+        ctx.saveGState()
+        ctx.addPath(path); ctx.clip()
+        ctx.drawLinearGradient(grad(pal.blades[tone].0, pal.blades[tone].1), start: tips[i], end: o, options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+        ctx.restoreGState()
+        // A thin lit edge along the upper curve.
+        ctx.saveGState()
+        ctx.addPath(path); ctx.clip()
+        ctx.addPath(path); ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.30).cgColor); ctx.setLineWidth(s * 0.006); ctx.strokePath()
+        ctx.restoreGState()
+    }
 
-    // Then the mark itself, crisply on top of its own halo.
-    white.draw(in: target, from: .zero, operation: .sourceOver, fraction: 1)
-
-    image.unlockFocus()
-    return image
+    // Glass: sheen across the top, then a light rim and a dark lower edge.
+    ctx.drawLinearGradient(grad(NSColor.white.withAlphaComponent(0.13), NSColor.white.withAlphaComponent(0)),
+                           start: CGPoint(x: 0, y: rect.maxY), end: CGPoint(x: 0, y: rect.midY + side * 0.1), options: [])
+    ctx.restoreGState()
+    ctx.saveGState()
+    ctx.addPath(tile); ctx.clip()
+    ctx.addPath(tile)
+    ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.20).cgColor); ctx.setLineWidth(s * 0.008); ctx.strokePath()
+    ctx.restoreGState()
 }
 
 let out = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "./Sweep.iconset"
@@ -63,10 +98,10 @@ let sizes: [(Int, String)] = [
 ]
 
 for (px, name) in sizes {
-    let image = render(size: CGFloat(px))
-    guard let tiff = image.tiffRepresentation,
-          let rep = NSBitmapImageRep(data: tiff),
-          let png = rep.representation(using: .png, properties: [:]) else { continue }
-    try? png.write(to: URL(fileURLWithPath: "\(out)/\(name).png"))
+    let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: px, pixelsHigh: px, bitsPerSample: 8,
+        samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+    draw(smartCare, NSGraphicsContext.current!.cgContext, size: CGFloat(px))
+    try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(out)/\(name).png"))
 }
 print("icon written to \(out)")

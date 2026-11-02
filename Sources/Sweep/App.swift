@@ -75,7 +75,7 @@ struct SweepApp: App {
             MenuBarView()
                 .environment(model)
         } label: {
-            Image(systemName: "sparkles")
+            Image(nsImage: SweepMark.menuBarImage)
         }
         .menuBarExtraStyle(.window)
     }
