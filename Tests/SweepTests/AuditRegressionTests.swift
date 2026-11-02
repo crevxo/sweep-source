@@ -387,4 +387,22 @@ final class AuditRegressionTests: XCTestCase {
         XCTAssertEqual(OrphanScanner.installerStem("Spotify-Installer-arm64"), "spotify")
         XCTAssertNotEqual(OrphanScanner.installerStem("Install_ChatGPT_Atlas"), "chatgpt")
     }
+
+    /// One pass measures everything: sizes add up through the levels, a symlink is not followed,
+    /// and a nested folder can be opened from the index without measuring again.
+    func testSpaceLensIndexesNestedFoldersInOnePass() async throws {
+        let inner = try file("tree/a/b/data")
+        try Data(count: 64 * 1024).write(to: inner)
+        let tree = directory.appending(path: "tree")
+        try FileManager.default.createSymbolicLink(at: tree.appending(path: "link"), withDestinationURL: FileManager.default.temporaryDirectory)
+
+        let result = await SpaceLensScanner.scan(tree, smallestIndexedFolder: 1) { _, _ in }
+
+        XCTAssertEqual(result.nodes.map(\.name), ["a"])
+        let a = try XCTUnwrap(result.nodes.first)
+        let listing = try XCTUnwrap(result.index[a.url])
+        XCTAssertEqual(listing.map(\.name), ["b"])
+        XCTAssertEqual(listing[0].size, a.size)
+        XCTAssertEqual(try XCTUnwrap(result.index[listing[0].url]).map(\.name), ["data"])
+    }
 }

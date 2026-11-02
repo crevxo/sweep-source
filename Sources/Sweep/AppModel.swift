@@ -223,12 +223,14 @@ final class AppModel {
     /// Set while a folder is being measured in place. Opening a folder used to throw the
     /// whole pane back to the scan screen; now only the map waits.
     var spaceLoading: ScanTick?
-    /// Folders already measured this session, so going back up is instant.
+    /// Every folder the scan has listed, so moving around the map needs no further measuring.
     @ObservationIgnored private var spaceCache: [URL: [SpaceNode]] = [:]
 
-    private func cacheSpace(_ nodes: [SpaceNode], at url: URL) {
-        if spaceCache.count >= 12 || spaceCache.values.reduce(0, { $0 + $1.count }) + nodes.count > 10_000 { spaceCache = [:] }
-        if nodes.count <= 10_000 { spaceCache[url] = nodes }
+    private func cacheSpace(_ tree: SpaceLensScanner.Tree, at url: URL) {
+        let incoming = tree.index.values.reduce(tree.nodes.count) { $0 + $1.count }
+        if spaceCache.values.reduce(incoming, { $0 + $1.count }) > SpaceLensScanner.indexedNodeLimit * 2 { spaceCache = [:] }
+        spaceCache.merge(tree.index) { _, new in new }
+        spaceCache[url] = tree.nodes
     }
     @ObservationIgnored private var spaceLoadTask: Task<Void, Never>?
 
@@ -524,7 +526,7 @@ final class AppModel {
                 let found13 = await SpaceLensScanner.scan(directory, progress: report())
                 guard !Task.isCancelled, scanGeneration[target] == generation else { return }
                 cacheSpace(found13, at: directory)
-                spaceNodes = withMarks(found13)
+                spaceNodes = withMarks(found13.nodes)
 
             case .activity:
                 break
@@ -607,15 +609,15 @@ final class AppModel {
         spaceNodes = []
         spaceLoading = ScanTick(label: "Measuring " + directory.lastPathComponent)
         spaceLoadTask = Task { [weak self] in
-            let nodes = await SpaceLensScanner.scan(directory) { label, fraction in
+            let tree = await SpaceLensScanner.scan(directory) { label, fraction in
                 Task { @MainActor in
                     guard let self, self.spaceLoading != nil, self.spacePath.last == directory else { return }
                     self.spaceLoading = ScanTick(label: label, fraction: fraction)
                 }
             }
             guard let self, !Task.isCancelled, self.spacePath.last == directory else { return }
-            self.cacheSpace(nodes, at: directory)
-            self.spaceNodes = self.withMarks(nodes)
+            self.cacheSpace(tree, at: directory)
+            self.spaceNodes = self.withMarks(tree.nodes)
             self.spaceLoading = nil
         }
     }

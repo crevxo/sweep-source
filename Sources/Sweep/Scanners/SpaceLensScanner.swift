@@ -1,43 +1,132 @@
 import Foundation
 
-/// Sizes the immediate children of one folder so the user can walk down into the big ones.
+/// Measures a folder and everything under it in one pass, keeping the listing of each folder
+/// worth opening so walking down the map afterwards needs no more measuring.
 enum SpaceLensScanner {
     /// Walking a whole home folder is unbounded work, so the pass gets a budget and reports
-    /// whatever it managed to measure rather than spinning indefinitely.
+    /// whatever it managed to measure rather than spinning indefinitely. Folders it did not
+    /// finish are left out of the index and measured when opened.
     private static let budget: TimeInterval = 45
+    /// Smaller folders measure instantly when opened, so they are not worth holding in memory.
+    private static let smallestIndexedFolder: Int64 = 5 * 1024 * 1024
+    private static let largestIndexedListing = 5_000
+    /// About 20 MB of listings. On 8 GB of RAM the map must not cost more than it shows.
+    static let indexedNodeLimit = 60_000
 
-    static func scan(_ directory: URL, progress: @escaping ProgressReport) async -> [SpaceNode] {
-        guard !Task.isCancelled else { return [] }
-        let children = FileUtils.children(of: directory)
-        let deadline = Date().addingTimeInterval(budget)
-        var nodes: [SpaceNode] = []
-        var completed = 0
+    struct Tree: Sendable {
+        var nodes: [SpaceNode]
+        var index: [URL: [SpaceNode]]
+    }
 
-        await withTaskGroup(of: SpaceNode?.self) { group in
-            for child in children {
-                if Task.isCancelled { break }
-                group.addTask {
-                    guard !Task.isCancelled else { return nil }
-                    let isDir = (try? child.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory ?? false
-                    let size = FileUtils.size(of: child, deadline: deadline)
-                    guard size > 0 else { return nil }
-                    return SpaceNode(
-                        name: child.lastPathComponent,
-                        url: child,
-                        size: size,
-                        isDirectory: isDir
-                    )
-                }
-            }
-            for await node in group {
-                completed += 1
-                progress("\(completed) of \(children.count) folders",
-                         Double(completed) / Double(max(1, children.count)))
-                if let node { nodes.append(node) }
+    /// Keeps the listings of the biggest folders once the limit is passed. A walk finishes the
+    /// smallest, deepest folders first, so stopping at the limit would keep the wrong ones.
+    private final class Collector: @unchecked Sendable {
+        private let lock = NSLock()
+        private var folders: [(url: URL, nodes: [SpaceNode], size: Int64)] = []
+        private var count = 0
+        private let limit: Int
+
+        init(limit: Int) { self.limit = limit }
+
+        func add(_ url: URL, nodes: [SpaceNode], size: Int64) {
+            lock.withLock {
+                folders.append((url, nodes, size))
+                count += nodes.count
+                if count > limit * 2 { trim() }
             }
         }
 
-        nodes.sort { $0.size > $1.size }
-        return nodes
+        private func trim() {
+            folders.sort { $0.size > $1.size }
+            var kept = 0
+            folders = Array(folders.prefix { folder in
+                kept += folder.nodes.count
+                return kept <= limit
+            })
+            count = folders.reduce(0) { $0 + $1.nodes.count }
+        }
+
+        func index() -> [URL: [SpaceNode]] {
+            lock.withLock {
+                trim()
+                return Dictionary(uniqueKeysWithValues: folders.map { ($0.url, $0.nodes) })
+            }
+        }
+    }
+
+    private static let keys: [URLResourceKey] = [
+        .isDirectoryKey, .isSymbolicLinkKey, .isRegularFileKey, .totalFileAllocatedSizeKey, .fileSizeKey
+    ]
+    private static let keySet = Set(keys)
+
+    static func scan(_ directory: URL, smallestIndexedFolder: Int64 = smallestIndexedFolder,
+                     progress: @escaping ProgressReport) async -> Tree {
+        await ScanWork.run {
+            let deadline = Date().addingTimeInterval(budget)
+            let collector = Collector(limit: indexedNodeLimit)
+            let measured = measure(directory, depth: 0, smallest: smallestIndexedFolder,
+                                   deadline: deadline, collector: collector, progress: progress)
+            return Tree(nodes: measured.nodes, index: collector.index())
+        }
+    }
+
+    /// `nodes` is this folder's listing, biggest first. `complete` is false if the walk under it
+    /// was cancelled or ran out of time, so its sizes cannot be trusted for the index.
+    private static func measure(_ folder: URL, depth: Int, smallest: Int64, deadline: Date,
+                                collector: Collector, progress: ProgressReport?)
+        -> (nodes: [SpaceNode], size: Int64, complete: Bool) {
+        guard !ScanWork.isCancelled, Date() < deadline else { return ([], 0, false) }
+        // A folder macOS will not let us read looks the same however often it is asked, so it
+        // counts as finished rather than making every folder above it look unfinished.
+        guard let children = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys)
+        else { return ([], 0, true) }
+
+        var nodes = [SpaceNode?](repeating: nil, count: children.count)
+        var incomplete = false
+        let lock = NSLock()
+        let cancellation = ScanWork.cancellation
+        var finished = 0
+
+        func visit(_ index: Int) {
+            let child = children[index]
+            guard let values = try? child.resourceValues(forKeys: keySet) else { return }
+            var size: Int64 = 0
+            let isFolder = values.isDirectory == true && values.isSymbolicLink != true
+            if isFolder {
+                // The pool matters: without it every URL in the walk stays alive until the end,
+                // and the scan peaked over 700 MB.
+                let inner = autoreleasepool {
+                    measure(child, depth: depth + 1, smallest: smallest, deadline: deadline,
+                            collector: collector, progress: nil)
+                }
+                size = inner.size
+                if !inner.complete { lock.withLock { incomplete = true } }
+            } else if values.isRegularFile == true {
+                size = Int64(values.totalFileAllocatedSize ?? values.fileSize ?? 0)
+            }
+            lock.withLock {
+                if size > 0 {
+                    nodes[index] = SpaceNode(name: child.lastPathComponent, url: child, size: size, isDirectory: isFolder)
+                }
+                finished += 1
+                progress?("\(finished) of \(children.count) folders", Double(finished) / Double(max(1, children.count)))
+            }
+        }
+
+        // Only the top levels fan out: that is where the big, independent folders are.
+        if depth < 2 {
+            DispatchQueue.concurrentPerform(iterations: children.count) { index in
+                ScanWork.$cancellation.withValue(cancellation) { visit(index) }
+            }
+        } else {
+            children.indices.forEach(visit)
+        }
+
+        let listing = nodes.compactMap { $0 }.sorted { $0.size > $1.size }
+        let total = listing.reduce(0) { $0 + $1.size }
+        if !incomplete, depth > 0, total >= smallest, listing.count <= largestIndexedListing {
+            collector.add(folder, nodes: listing, size: total)
+        }
+        return (listing, total, !incomplete)
     }
 }
