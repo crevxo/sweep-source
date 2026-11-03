@@ -23,7 +23,10 @@ chmod +x "$APP/Contents/Resources/sweep-privileged.sh"
 
 echo "==> icon"
 rm -rf dist/Sweep.iconset
-swift Tools/makeicon.swift dist/Sweep.iconset >/dev/null
+# One file so the icon and the menu bar glyph draw from the same shape numbers.
+cat Sources/Sweep/MarkGeometry.swift Tools/makeicon.swift > dist/makeicon.swift
+swift dist/makeicon.swift dist/Sweep.iconset >/dev/null
+rm dist/makeicon.swift
 iconutil -c icns dist/Sweep.iconset -o "$APP/Contents/Resources/Sweep.icns"
 rm -rf dist/Sweep.iconset
 
@@ -38,7 +41,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundleIdentifier</key><string>com.santiago.sweep</string>
     <key>CFBundleIconFile</key><string>Sweep</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>1.9.5</string>
+    <key>CFBundleShortVersionString</key><string>1.9.6</string>
     <key>CFBundleVersion</key><string>1</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>

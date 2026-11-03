@@ -405,4 +405,25 @@ final class AuditRegressionTests: XCTestCase {
         XCTAssertEqual(listing[0].size, a.size)
         XCTAssertEqual(try XCTUnwrap(result.index[listing[0].url]).map(\.name), ["data"])
     }
+
+    /// The menu bar glyph is scaled from the blades' own extent, so it fills its space and sits
+    /// in the middle however the shape numbers change.
+    func testMenuBarGlyphFillsAndCentresItsSpace() throws {
+        let side = 72
+        let rep = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side, bitsPerSample: 8,
+            samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        SweepMark.menuBarImage.draw(in: NSRect(x: 0, y: 0, width: side, height: side))
+        NSGraphicsContext.restoreGraphicsState()
+
+        var minX = side, maxX = 0, minY = side, maxY = 0
+        for y in 0..<side { for x in 0..<side where (rep.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.05 {
+            minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y)
+        } }
+        XCTAssertLessThanOrEqual(minX, 1); XCTAssertGreaterThanOrEqual(maxX, side - 2)
+        XCTAssertLessThanOrEqual(minY, 1); XCTAssertGreaterThanOrEqual(maxY, side - 2)
+        XCTAssertLessThanOrEqual(abs(minX + maxX - (side - 1)), 2)
+        XCTAssertLessThanOrEqual(abs(minY + maxY - (side - 1)), 2)
+    }
 }

@@ -1,8 +1,9 @@
 import AppKit
 
 /// Sweep's mark: three blades sweeping out from one point, mirrored along the diagonal they
-/// lean on, in the app's Smart Care colours. Sources/Sweep/SweepMark.swift is the flat menu
-/// bar version of the same shape.
+/// lean on, in the app's Smart Care colours. The shape lives in Sources/Sweep/MarkGeometry.swift,
+/// which build.sh prepends to this file, so run it through build.sh rather than on its own.
+/// Sources/Sweep/SweepMark.swift is the flat menu bar version of the same shape.
 func c(_ h: UInt32) -> NSColor {
     NSColor(srgbRed: CGFloat(h >> 16 & 255) / 255, green: CGFloat(h >> 8 & 255) / 255, blue: CGFloat(h & 255) / 255, alpha: 1)
 }
@@ -50,13 +51,15 @@ func draw(_ pal: Palette, _ ctx: CGContext, size s: CGFloat) {
     // Blades, back to front, each throwing a shadow on the one behind it.
     // Mirrored across the diagonal the mark leans on: the two outer blades are exact
     // reflections of each other and the middle one is symmetrical about that line.
-    let o = CGPoint(x: s * 0.235, y: s * 0.235)
-    let topTip = CGPoint(x: s * 0.455, y: s * 0.825)
+    func scaled(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x * s, y: p.y * s) }
+    let g = MarkGeometry.self
+    let o = scaled(g.origin)
+    let topTip = scaled(g.topTip)
     let mirror = CGAffineTransform(a: 0, b: 1, c: 1, d: 0, tx: 0, ty: 0)
-    let topPath = bladePath(o, topTip, bow: 0.26, belly: -0.48)
-    let tips = [topTip, CGPoint(x: s * 0.685, y: s * 0.685), CGPoint(x: topTip.y, y: topTip.x)]
+    let topPath = bladePath(o, topTip, bow: g.outerBlade.bow, belly: g.outerBlade.belly)
+    let tips = [topTip, scaled(g.frontTip), CGPoint(x: topTip.y, y: topTip.x)]
     let paths: [CGPath] = [topPath,
-                           bladePath(o, tips[1], bow: 0.25, belly: -0.50),
+                           bladePath(o, tips[1], bow: g.frontBlade.bow, belly: g.frontBlade.belly),
                            topPath.copy(using: [mirror])!]
     // Back to front, as (blade, tone): dark on top, lilac below, white in the middle.
     let order = [(0, 0), (2, 1), (1, 2)]
