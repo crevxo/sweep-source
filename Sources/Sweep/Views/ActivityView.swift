@@ -423,10 +423,18 @@ private struct MemoryCard: View {
                                 .resizable()
                                 .frame(width: 17, height: 17)
                         }
-                        Text(hog.name)
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(.white.opacity(0.85))
-                            .lineLimit(1)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(hog.name)
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(.white.opacity(0.85))
+                                .lineLimit(1)
+                            if let growth = hog.growth {
+                                Text(growth.detail)
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(.white.opacity(0.6))
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
                         Spacer()
                         Text(formatBytes(hog.bytes))
                             .font(.system(size: 12.5, weight: .medium))

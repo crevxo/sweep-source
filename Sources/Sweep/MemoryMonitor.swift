@@ -6,6 +6,7 @@ struct MemoryHog: Identifiable, Equatable {
     var name: String
     var bytes: Int64
     var bundleURL: URL?
+    var growth: MemoryGrowth.Change? = nil
 }
 
 /// Watches how much memory each visible app is holding and speaks up when one gets greedy.
@@ -249,6 +250,9 @@ final class MemoryMonitor {
         didSet { if isForeground != oldValue { updateTimer() } }
     }
     @ObservationIgnored private var latestHogs: [MemoryHog] = []
+    @ObservationIgnored private var growthSamples: [pid_t: [MemoryGrowth.Sample]] = [:]
+    /// Only growth alerts from the last two hours, keyed by app so relaunching cannot nag again.
+    @ObservationIgnored private var lastGrowthWarning: [String: Date] = [:]
 
     func refresh() {
         guard pendingRefresh == nil else { return }
@@ -257,7 +261,16 @@ final class MemoryMonitor {
             .map { MemoryHog(id: $0.processIdentifier, name: $0.localizedName ?? "Unknown",
                 bytes: 0, bundleURL: $0.bundleURL) }
         pendingRefresh = Task {
-            let latest = await Task.detached(priority: .utility) { Self.currentHogs(visible) }.value
+            var latest = await Task.detached(priority: .utility) { Self.currentHogs(visible) }.value
+            let now = Date()
+            growthSamples = MemoryGrowth.recording(growthSamples, readings: latest,
+                running: Set(visible.map(\.id)), now: now)
+            for index in latest.indices {
+                let hog = latest[index]
+                latest[index].growth = MemoryGrowth.detect(growthSamples[hog.id] ?? [],
+                    latest: .init(date: now, bytes: hog.bytes))
+            }
+            lastGrowthWarning = lastGrowthWarning.filter { now.timeIntervalSince($0.value) < MemoryGrowth.window }
             latestHogs = latest
             if isForeground, hogs != latest { hogs = latest }
             pendingRefresh = nil
@@ -304,6 +317,7 @@ final class MemoryMonitor {
     private func considerWarning() {
 
         guard hasBaseline else { hasBaseline = true; return }
+        if considerGrowthWarning() { return }
         guard enabled else { return }
         // Warn about the biggest app that is over the line and not currently muted, rather
         // than giving up entirely just because the very biggest one is ignored.
@@ -314,6 +328,23 @@ final class MemoryMonitor {
         // One card at a time: a threshold warning counts as the low-memory nudge too.
         lastPressureWarning = Date()
         MemoryAlertPanel.shared.show(hog: worst)
+    }
+
+    private func considerGrowthWarning() -> Bool {
+        guard suggestsWhenLow else { return false }
+        let now = Date()
+        for hog in latestHogs where hog.growth != nil {
+            let key = hog.bundleURL?.standardizedFileURL.path ?? hog.name
+            guard MemoryGrowth.warningAllowed(suggestsWhenLow: suggestsWhenLow,
+                suggestsBrowsers: suggestsBrowsers, isBrowser: isBrowser(hog),
+                isSnoozed: isSnoozed(hog.name), lastWarning: lastGrowthWarning[key], now: now) else { continue }
+            lastGrowthWarning[key] = now
+            lastWarned[hog.id] = now
+            lastPressureWarning = now
+            MemoryAlertPanel.shared.show(hog: hog, reason: .growth)
+            return true
+        }
+        return false
     }
 
     func quit(_ hog: MemoryHog) {

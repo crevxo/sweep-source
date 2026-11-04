@@ -16,7 +16,7 @@ final class MemoryAlertPanel {
     /// `manual` is for the Free Up button, where the user asked for this rather than being
     /// interrupted by it: the card asks before quitting anything, drops the snooze options
     /// that only make sense for an unprompted warning, and waits instead of timing out.
-    enum Reason { case threshold, manual, pressure }
+    enum Reason { case threshold, manual, pressure, growth }
 
     func show(hog: MemoryHog, manual: Bool = false) {
         show(hog: hog, reason: manual ? .manual : .threshold)
@@ -30,7 +30,12 @@ final class MemoryAlertPanel {
             hog: hog,
             isManual: manual,
             isPressure: reason == .pressure,
+            growth: reason == .growth ? hog.growth : nil,
             onQuit: { [weak self] in
+                if reason == .growth {
+                    self?.show(hog: hog, manual: true)
+                    return
+                }
                 self?.monitor?.quit(hog)
                 self?.close()
             },
@@ -98,6 +103,7 @@ private struct MemoryAlertView: View {
     let hog: MemoryHog
     var isManual: Bool = false
     var isPressure: Bool = false
+    var growth: MemoryGrowth.Change? = nil
     var onQuit: () -> Void
     var onSnooze: (MemoryMonitor.SnoozeLength) -> Void
     var onDismiss: () -> Void
@@ -117,17 +123,18 @@ private struct MemoryAlertView: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(isManual ? "Quit \(hog.name)?"
+                     : growth != nil ? hog.name
                      : isPressure ? "Your Mac is short on memory"
                      : "\(hog.name) is using a lot of memory")
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(.white)
                     .lineLimit(2)
 
-                Text(isManual
-                     ? "It is holding \(formatBytes(hog.bytes)), more than anything else open. It will ask you to save any unsaved work first."
+                Text(growth?.detail ?? (isManual
+                     ? "It is holding \(formatBytes(hog.bytes))\(hog.growth == nil ? ", more than anything else open" : ""). It will ask you to save any unsaved work first."
                      : isPressure
                      ? "\(hog.name) is holding \(formatBytes(hog.bytes)) and has not been used in over half an hour. Quitting it is the fastest way to get memory back."
-                     : "\(formatBytes(hog.bytes)) right now. Quitting it will free that up.")
+                     : "\(formatBytes(hog.bytes)) right now. Quitting it will free that up."))
                     .font(.system(size: 11.5))
                     .foregroundStyle(.white.opacity(0.68))
                     .fixedSize(horizontal: false, vertical: true)
