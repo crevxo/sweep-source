@@ -17,6 +17,8 @@ enum SpaceLensScanner {
     struct Tree: Sendable {
         var nodes: [SpaceNode]
         var index: [URL: [SpaceNode]]
+        var complete: Bool
+        var folders: [String: Int64]
     }
 
     /// Keeps the listings of the biggest folders once the limit is passed. A walk finishes the
@@ -26,8 +28,21 @@ enum SpaceLensScanner {
         private var folders: [(url: URL, nodes: [SpaceNode], size: Int64)] = []
         private var count = 0
         private let limit: Int
+        private var sizes: [String: Int64] = [:]
 
         init(limit: Int) { self.limit = limit }
+
+        func addSize(_ url: URL, size: Int64) {
+            lock.withLock {
+                sizes[url.path] = size
+                // At most 4,000 sizes during the walk, trimmed to the biggest 2,000 on return.
+                if sizes.count >= SpaceGrowth.folderLimit * 2 { sizes = SpaceGrowth.biggest(sizes) }
+            }
+        }
+
+        func folderSizes() -> [String: Int64] {
+            lock.withLock { SpaceGrowth.biggest(sizes) }
+        }
 
         func add(_ url: URL, nodes: [SpaceNode], size: Int64) {
             lock.withLock {
@@ -67,7 +82,9 @@ enum SpaceLensScanner {
             let collector = Collector(limit: indexedNodeLimit)
             let measured = measure(directory, depth: 0, smallest: smallestIndexedFolder,
                                    deadline: deadline, collector: collector, progress: progress)
-            return Tree(nodes: measured.nodes, index: collector.index())
+            return Tree(nodes: measured.nodes, index: collector.index(),
+                        complete: measured.complete && !ScanWork.isCancelled && Date() < deadline,
+                        folders: collector.folderSizes())
         }
     }
 
@@ -129,6 +146,7 @@ enum SpaceLensScanner {
 
         let listing = nodes.compactMap { $0 }.sorted { $0.size > $1.size }
         let total = listing.reduce(0) { $0 + $1.size }
+        if !incomplete, depth > 0 { collector.addSize(folder, size: total) }
         if !incomplete, depth > 0, total >= smallest, listing.count <= largestIndexedListing {
             collector.add(folder, nodes: listing, size: total)
         }

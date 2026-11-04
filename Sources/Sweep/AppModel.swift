@@ -217,6 +217,7 @@ final class AppModel {
     var apps: [AppEntry] = []
     var spaceNodes: [SpaceNode] = []
     var spacePath: [URL] = [FileUtils.home]
+    var spaceGrowth: SpaceGrowth.Comparison?
     /// Marked for removal, keyed by path. Kept apart from `spaceNodes` so marks survive
     /// moving between folders; they used to vanish silently the moment you opened one.
     var spaceMarked: [URL: SpaceNode] = [:]
@@ -527,6 +528,7 @@ final class AppModel {
                 guard !Task.isCancelled, scanGeneration[target] == generation else { return }
                 cacheSpace(found13, at: directory)
                 spaceNodes = withMarks(found13.nodes)
+                await recordSpaceGrowth(found13, at: directory)
 
             case .activity:
                 break
@@ -593,6 +595,21 @@ final class AppModel {
         loadSpaceFolder()
     }
 
+    func descend(to folder: URL) {
+        guard !isCleaning else { return }
+        let path = SpaceGrowth.path(to: folder, home: FileUtils.home)
+        guard !path.isEmpty else { return }
+        spacePath = path
+        loadSpaceFolder()
+    }
+
+    private func recordSpaceGrowth(_ tree: SpaceLensScanner.Tree, at directory: URL) async {
+        guard directory.standardizedFileURL == FileUtils.home.standardizedFileURL else { return }
+        let growth = await SpaceGrowth.record(tree)
+        guard !Task.isCancelled else { return }
+        spaceGrowth = growth
+    }
+
     func ascend(to index: Int) {
         guard !isCleaning else { return }
         guard index < spacePath.count - 1 else { return }
@@ -622,6 +639,7 @@ final class AppModel {
             self.cacheSpace(tree, at: directory)
             self.spaceNodes = self.withMarks(tree.nodes)
             self.spaceLoading = nil
+            await self.recordSpaceGrowth(tree, at: directory)
         }
     }
 
@@ -638,6 +656,7 @@ final class AppModel {
         spaceLoading = nil
         spacePath = [FileUtils.home]
         spaceNodes = []
+        spaceGrowth = nil
         spaceMarked = [:]
         spaceCache = [:]
     }

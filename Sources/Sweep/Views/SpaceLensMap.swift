@@ -22,6 +22,13 @@ struct SpaceLensView: View {
         VStack(spacing: 14) {
             SpaceLensToolbar(mode: $mode)
 
+            if model.spaceLoading == nil,
+               model.spacePath.last?.standardizedFileURL == FileUtils.home.standardizedFileURL,
+               let growth = model.spaceGrowth, !growth.folders.isEmpty {
+                SpaceGrowthRow(growth: growth)
+                    .padding(.horizontal, 30)
+            }
+
             switch mode {
             case .list:
                 SpaceLensList()
@@ -47,6 +54,42 @@ struct SpaceLensView: View {
             }
         }
         .onChange(of: model.spacePath) { focused = nil }
+    }
+}
+
+private struct SpaceGrowthRow: View {
+    @Environment(AppModel.self) private var model
+    let growth: SpaceGrowth.Comparison
+
+    var body: some View {
+        HStack(spacing: 9) {
+            Image(systemName: "chart.line.uptrend.xyaxis")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(model.section.accent)
+            Text("Since \(growth.since.formatted(.dateTime.month(.abbreviated).day())):")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.white.opacity(0.65))
+                .fixedSize()
+            ForEach(growth.folders) { folder in
+                Button {
+                    model.descend(to: folder.url)
+                } label: {
+                    Text("\(folder.url.lastPathComponent) +\(formatBytes(folder.growth))")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.9))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .padding(.vertical, 5)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(folder.path)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 8)
+        .glassCard(15)
     }
 }
 

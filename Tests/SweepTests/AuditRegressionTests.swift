@@ -263,6 +263,7 @@ final class AuditRegressionTests: XCTestCase {
         let cancelled = Task { await SpaceLensScanner.scan(directory.appendingPathComponent("flat")) { _, _ in } }
         cancelled.cancel()
         let tree = await cancelled.value
+        XCTAssertFalse(tree.complete)
         XCTAssertLessThanOrEqual(tree.nodes.count, 50)
         XCTAssertTrue(tree.index.isEmpty)
     }
@@ -611,12 +612,15 @@ final class AuditRegressionTests: XCTestCase {
 
         let result = await SpaceLensScanner.scan(tree, smallestIndexedFolder: 1) { _, _ in }
 
+        XCTAssertTrue(result.complete)
         XCTAssertEqual(result.nodes.map(\.name), ["a"])
         let a = try XCTUnwrap(result.nodes.first)
         let listing = try XCTUnwrap(result.index[a.url])
         XCTAssertEqual(listing.map(\.name), ["b"])
         XCTAssertEqual(listing[0].size, a.size)
         XCTAssertEqual(try XCTUnwrap(result.index[listing[0].url]).map(\.name), ["data"])
+        XCTAssertEqual(result.folders[a.url.path], a.size)
+        XCTAssertEqual(result.folders[listing[0].url.path], a.size)
     }
 
     /// The menu bar glyph is scaled from the blades' own extent, so it fills its space and sits
