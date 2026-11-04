@@ -1,6 +1,7 @@
 import Foundation
 import CoreServices
 import AppKit
+import Darwin
 
 enum AppScanner {
     private static var h: URL { FileUtils.home }
@@ -10,38 +11,53 @@ enum AppScanner {
         var complete: Bool
     }
 
-    /// Every installed app, to know who else owns a file. The app folders are walked directly;
-    /// apps kept anywhere else come from Spotlight, since walking the whole disk never finishes.
-    /// If Spotlight says nothing, the home folder is walked instead. `complete` is only false
-    /// when one of these could not be read, because then a file's other owner may be unseen.
-    static func installedApps(roots: [URL]? = nil, budget: TimeInterval = 20) -> Inventory {
+    /// Every installed app, to know who else owns a file. The app folders and the home folder
+    /// are walked, leaving out what never holds an app and takes forever (~/Library, build
+    /// output), and Spotlight adds apps anywhere else. `complete` is false if an app folder
+    /// could not be read or time ran out, because a file's other owner may then be unseen. A
+    /// private folder in home that macOS will not open does not count: that would keep every
+    /// leftover of every uninstall over one folder that holds no apps.
+    static func installedApps(roots: [URL]? = nil, budget: TimeInterval = 20,
+                              spotlight: ([String], Date) -> [URL] = FileUtils.spotlight) -> Inventory {
         let deadline = Date().addingTimeInterval(budget)
-        var walked = roots ?? [URL(fileURLWithPath: "/Applications"), URL(fileURLWithPath: "/System/Applications"),
-                               FileUtils.home.appending(path: "Applications")]
+        let home = FileUtils.home
+        let library = home.appending(path: "Library").standardizedFileURL.path
+        let walked = roots ?? [URL(fileURLWithPath: "/Applications"), URL(fileURLWithPath: "/System/Applications"), home]
         var found = Set<URL>()
+        func bundleURL(_ url: URL) -> URL {
+            URL(fileURLWithPath: url.standardizedFileURL.resolvingSymlinksInPath().path, isDirectory: true)
+        }
         if roots == nil {
-            let indexed = FileUtils.spotlight(["kMDItemContentType == 'com.apple.application-bundle'"], deadline: deadline)
-                .filter { !$0.path.contains("/.Trash/") && !$0.path.contains(".app/") && FileUtils.exists($0) }
-            found.formUnion(indexed.map { $0.standardizedFileURL.resolvingSymlinksInPath() })
-            if indexed.isEmpty { walked.append(FileUtils.home) }
+            let indexed = spotlight(["kMDItemContentType == 'com.apple.application-bundle'"], deadline)
+                .filter { !$0.path.contains("/.Trash/") && !$0.path.contains("/.Trashes/") && !$0.path.contains(".app/") && FileUtils.exists($0) }
+            found.formUnion(indexed.map(bundleURL))
         }
         var complete = true
-        for root in walked where FileUtils.exists(root) {
+        for root in walked {
+            if ScanWork.isCancelled || Date() > deadline { return Inventory(urls: Array(found), complete: false) }
+            guard FileSnapshot.read(root) != nil else {
+                if errno != ENOENT { complete = false }
+                continue
+            }
             guard let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isSymbolicLinkKey],
-                options: [.skipsPackageDescendants], errorHandler: { _, _ in complete = false; return true }) else {
+                options: [.skipsPackageDescendants, .skipsHiddenFiles],
+                errorHandler: { _, _ in if root != home { complete = false }; return true }) else {
                 complete = false
                 continue
             }
             for case let url as URL in walker {
                 if ScanWork.isCancelled || Date() > deadline { return Inventory(urls: Array(found), complete: false) }
-                if [".Trash", ".Trashes", "Library"].contains(url.lastPathComponent) { walker.skipDescendants(); continue }
+                if ["node_modules", ".build", "DerivedData"].contains(url.lastPathComponent) || url.standardizedFileURL.path == library {
+                    walker.skipDescendants()
+                    continue
+                }
                 if url.pathExtension.lowercased() == "app" {
-                    found.insert(url.standardizedFileURL.resolvingSymlinksInPath())
+                    found.insert(bundleURL(url))
                     walker.skipDescendants()
                 }
             }
         }
-        return Inventory(urls: Array(found), complete: complete)
+        return Inventory(urls: Array(found), complete: complete && !ScanWork.isCancelled && Date() <= deadline)
     }
 
     /// What the Applications screen lists: apps you installed, not system apps or ones that
@@ -66,8 +82,8 @@ enum AppScanner {
         await ScanWork.run { collect(progress: progress) }
     }
 
-    private static func collect(progress: @escaping ProgressReport) -> [AppEntry] {
-        let inventory = installedApps()
+    static func collect(progress: @escaping ProgressReport, inventory: Inventory? = nil) -> [AppEntry] {
+        let inventory = inventory ?? installedApps()
         let bundles = inventory.urls
 
         // Read the cheap metadata first, so the expensive sizing can be done as one parallel

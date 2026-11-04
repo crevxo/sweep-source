@@ -154,6 +154,65 @@ final class SafetyRegressionTests: XCTestCase {
         XCTAssertEqual(result.uninstalledIDs, ["org.sweep.fixture"])
     }
 
+    func testCompleteUninstallRemovesExclusiveLeftoversAndKeepsOtherAppsClaims() throws {
+        try completeUninstall(permanent: true)
+        try completeUninstall(permanent: false)
+    }
+
+    private func completeUninstall(permanent: Bool) throws {
+        let token = UUID().uuidString
+        let name = "SweepFixture-" + token
+        let identifier = "org.sweep.fixture." + token
+        let apps = FileUtils.home.appendingPathComponent("Applications/.sweep-fixture-" + token)
+        let support = FileUtils.home.appendingPathComponent("Library/Application Support/" + name)
+        let cache = FileUtils.home.appendingPathComponent("Library/Caches/" + identifier)
+        let preferences = FileUtils.home.appendingPathComponent("Library/Preferences/" + identifier + ".plist")
+        let fixtures = [apps, support, cache, preferences]
+        defer { for fixture in fixtures where FileUtils.exists(fixture) { try? FileManager.default.removeItem(at: fixture) } }
+
+        func write(_ url: URL, data: Data = Data("fixture data".utf8)) throws {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: url)
+        }
+        func makeApp(_ folder: String, id: String) throws -> URL {
+            let app = apps.appendingPathComponent(folder).appendingPathComponent(name + ".app")
+            let plist = ["CFBundleIdentifier": id, "CFBundleExecutable": "Fixture", "CFBundlePackageType": "APPL"]
+            try write(app.appendingPathComponent("Contents/Info.plist"), data:
+                PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0))
+            try write(app.appendingPathComponent("Contents/MacOS/Fixture"))
+            return app
+        }
+        let primary = try makeApp("primary", id: identifier)
+        let other = try makeApp("other", id: identifier + ".other")
+        try write(support.appendingPathComponent("shared data"))
+        try write(cache.appendingPathComponent("cache data"))
+        try write(preferences)
+        let inventory = AppScanner.installedApps(roots: [apps])
+        XCTAssertTrue(inventory.complete)
+        XCTAssertEqual(Set(inventory.urls.map(\.path)), Set([primary.path, other.path]))
+        let entries = AppScanner.collect(progress: { _, _ in }, inventory: inventory)
+        let entry = try XCTUnwrap(entries.first { $0.url.path == primary.path })
+        XCTAssertEqual(Set(entry.leftovers.map(\.path)), Set([cache.path, preferences.path]))
+        XCTAssertEqual(entry.sharedFiles.map(\.path), [support.path])
+        XCTAssertTrue(entry.ownershipVerified)
+        let expectedBytes = FileUtils.size(of: primary) + FileUtils.size(of: cache) + FileUtils.size(of: preferences)
+        let otherIdentity = FileIdentity.read(other)
+        let result = run(.init(apps: entries, selectedApps: [entry.id], permanent: permanent))
+        XCTAssertTrue(result.failures.isEmpty, result.failures.joined(separator: "; "))
+        XCTAssertFalse(FileUtils.exists(primary))
+        XCTAssertFalse(FileUtils.exists(cache))
+        XCTAssertFalse(FileUtils.exists(preferences))
+        XCTAssertEqual(try Data(contentsOf: support.appendingPathComponent("shared data")), Data("fixture data".utf8))
+        XCTAssertEqual(FileIdentity.read(other), otherIdentity)
+        XCTAssertEqual(result.apps.map { $0.url.path }, [other.path])
+        XCTAssertEqual(result.uninstalledIDs, [identifier])
+        XCTAssertEqual(result.bytes, expectedBytes)
+        XCTAssertEqual(result.entries.filter { $0.status == (permanent ? .erased : .trashed) }.count, 3)
+        XCTAssertEqual(result.trashed, permanent ? 0 : expectedBytes)
+        XCTAssertTrue(result.entries.contains { $0.originalPath == support.path && $0.status == .skipped })
+        XCTAssertTrue(result.groups.isEmpty)
+    }
+
     func testSensitiveCategoriesAreNotPreselected() throws {
         let names = ["Xcode Archives", "Broken Downloads"]
         for name in names {

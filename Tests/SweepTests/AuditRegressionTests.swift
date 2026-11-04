@@ -9,7 +9,7 @@ final class AuditRegressionTests: XCTestCase {
     override func setUpWithError() throws {
         // Inside the real home, because the safety rules refuse anything outside it: a test
         // elsewhere could pass for that reason and not the one it means to check.
-        directory = FileUtils.home.standardizedFileURL.resolvingSymlinksInPath().appending(path: ".sweep-audit-" + UUID().uuidString)
+        directory = FileUtils.home.standardizedFileURL.resolvingSymlinksInPath().appending(path: "sweep-audit-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         exclusions = SafetyList.userProtectedPaths
     }
@@ -116,6 +116,16 @@ final class AuditRegressionTests: XCTestCase {
         XCTAssertTrue(FileUtils.exists(vault))
     }
 
+    /// Removing one hard link changes the shared change time, which is not an edit.
+    func testFolderWithHardLinksIsStillErased() throws {
+        let first = try file("source/linked/a")
+        try FileManager.default.linkItem(at: first, to: first.deletingLastPathComponent().appendingPathComponent("b"))
+        let folder = first.deletingLastPathComponent()
+        let snapshot = try XCTUnwrap(FileSnapshot.read(folder))
+        _ = try SafeFileOperations.remove(folder, expected: snapshot, permanently: true, trashHome: directory) { _ in }
+        XCTAssertFalse(FileUtils.exists(folder))
+    }
+
     func testErasingAFolderRemovesEverythingAndCountsIt() throws {
         let inner = try file("source/folder/a/b/data")
         let folder = inner.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -123,6 +133,66 @@ final class AuditRegressionTests: XCTestCase {
         let removal = try SafeFileOperations.remove(folder, expected: snapshot, permanently: true, trashHome: directory) { _ in }
         XCTAssertFalse(FileUtils.exists(folder))
         XCTAssertGreaterThan(removal.bytes, 0)
+    }
+
+    func testEditedRecordedFileIsKeptEvenIfModificationTimeIsRestored() throws {
+        let source = try file("source/folder/child", text: "original")
+        let folder = source.deletingLastPathComponent()
+        let snapshot = try XCTUnwrap(FileSnapshot.read(folder))
+        XCTAssertThrowsError(try SafeFileOperations.remove(folder, expected: snapshot, permanently: true, trashHome: directory) { staged in
+            let child = staged.appendingPathComponent("child")
+            var info = stat()
+            XCTAssertEqual(lstat(child.path, &info), 0)
+            // Edit in place, keeping the inode, size and modification timestamp unchanged.
+            let handle = try FileHandle(forWritingTo: child)
+            try handle.write(contentsOf: Data("new work".utf8))
+            try handle.close()
+            let times = [info.st_atimespec, info.st_mtimespec]
+            XCTAssertEqual(times.withUnsafeBufferPointer { utimensat(AT_FDCWD, child.path, $0.baseAddress, 0) }, 0)
+        })
+        XCTAssertEqual(try String(contentsOf: source), "new work")
+    }
+
+    func testReplacementAfterLastSnapshotCheckIsNotErased() throws {
+        let source = try file("source/folder/child")
+        let folder = source.deletingLastPathComponent()
+        let snapshot = try XCTUnwrap(FileSnapshot.read(folder))
+        let preserved = directory.appendingPathComponent("recorded-child")
+        let identity = FileIdentity.read(source)
+        var replaced = false
+        XCTAssertThrowsError(try SafeFileOperations.remove(folder, expected: snapshot, permanently: true,
+            trashHome: directory, beforeErasing: { staged in
+                guard staged.lastPathComponent == "child" else { return }
+                replaced = true
+                try FileManager.default.moveItem(at: staged, to: preserved)
+                try Data("new work".utf8).write(to: staged)
+            }, validate: { _ in }))
+        XCTAssertTrue(replaced)
+        XCTAssertEqual(FileIdentity.read(preserved), identity)
+        XCTAssertEqual(try String(contentsOf: preserved), "original")
+        XCTAssertEqual(try String(contentsOf: source), "new work")
+    }
+
+    func testTrashingAlsoRefusesContentAddedAfterInspection() throws {
+        let source = try file("source/folder/child")
+        let folder = source.deletingLastPathComponent()
+        let snapshot = try XCTUnwrap(FileSnapshot.read(folder))
+        XCTAssertThrowsError(try SafeFileOperations.remove(folder, expected: snapshot, permanently: false, trashHome: directory) { staged in
+            try Data("keep".utf8).write(to: staged.appendingPathComponent("new work"))
+        })
+        XCTAssertEqual(try String(contentsOf: source), "original")
+        XCTAssertEqual(try String(contentsOf: folder.appendingPathComponent("new work")), "keep")
+    }
+
+    func testNestedAdditionAfterInspectionDoesNotEraseUnrecordedContent() throws {
+        let source = try file("source/folder/nested/child")
+        let folder = source.deletingLastPathComponent().deletingLastPathComponent()
+        let snapshot = try XCTUnwrap(FileSnapshot.read(folder))
+        XCTAssertThrowsError(try SafeFileOperations.remove(folder, expected: snapshot, permanently: true, trashHome: directory) { staged in
+            try Data("keep".utf8).write(to: staged.appendingPathComponent("nested/new work"))
+        })
+        XCTAssertEqual(try String(contentsOf: source), "original")
+        XCTAssertEqual(try String(contentsOf: folder.appendingPathComponent("nested/new work")), "keep")
     }
 
     /// A protected path that starts pointing somewhere else must be seen before removing files.
@@ -142,16 +212,20 @@ final class AuditRegressionTests: XCTestCase {
     func testFinderOnlyFinishesPlainPermissionFailures() {
         func result(_ messages: [String], stopped: Bool = false) -> CleanupWorker.Result {
             var result = CleanupWorker.Result()
-            result.entries = messages.map { CleanupEntry(originalPath: "/x", status: .failed, message: $0) }
+            result.entries = messages.map { CleanupEntry(originalPath: directory.appendingPathComponent(".Trash/x").path, status: .failed, message: $0) }
             result.stopped = stopped
             return result
         }
         let denied = String(cString: strerror(EACCES))
-        XCTAssertTrue(AppModel.shouldFinishInFinder(result([denied])))
-        XCTAssertFalse(AppModel.shouldFinishInFinder(result([denied], stopped: true)))
-        XCTAssertFalse(AppModel.shouldFinishInFinder(result([denied, "password manager data"])))
-        XCTAssertFalse(AppModel.shouldFinishInFinder(result(["The Trash is redirected or its ownership or permissions are unsafe. Nothing was removed."])))
-        XCTAssertFalse(AppModel.shouldFinishInFinder(result([])))
+        XCTAssertTrue(AppModel.shouldFinishInFinder(result([denied]), trashHome: directory))
+        XCTAssertFalse(AppModel.shouldFinishInFinder(result([denied], stopped: true), trashHome: directory))
+        XCTAssertFalse(AppModel.shouldFinishInFinder(result([denied]), stopRequested: true, trashHome: directory))
+        XCTAssertFalse(AppModel.shouldFinishInFinder(result([denied, "password manager data"]), trashHome: directory))
+        XCTAssertFalse(AppModel.shouldFinishInFinder(result(["The Trash is redirected or its ownership or permissions are unsafe. Nothing was removed."]), trashHome: directory))
+        XCTAssertFalse(AppModel.shouldFinishInFinder(result([]), trashHome: directory))
+        var unreadable = result([denied])
+        unreadable.entries[0].originalPath = directory.appendingPathComponent(".Trash").path
+        XCTAssertFalse(AppModel.shouldFinishInFinder(unreadable, trashHome: directory))
     }
 
     /// The default inventory has to finish, or every uninstall quietly keeps all leftovers.
@@ -258,6 +332,32 @@ final class AuditRegressionTests: XCTestCase {
         try plist.write(to: app)
         XCTAssertEqual(AppScanner.unclaimedIdentifiers(["org.sweep.other", "org.sweep.absent"], inventory: inventory), ["org.sweep.absent"])
         XCTAssertTrue(AppScanner.unclaimedIdentifiers(["org.sweep.absent"], inventory: .init(urls: [], complete: false)).isEmpty)
+    }
+
+    func testNonemptySpotlightStillFindsUnindexedAppsOutsideApplications() throws {
+        let indexed = try file("known/Indexed.app/Contents/Info.plist").deletingLastPathComponent().deletingLastPathComponent()
+        let missed = try file("Downloads/Library/Unindexed.app/Contents/Info.plist").deletingLastPathComponent().deletingLastPathComponent()
+        let inventory = AppScanner.installedApps(budget: 15, spotlight: { _, _ in
+            [URL(fileURLWithPath: indexed.path, isDirectory: false), URL(fileURLWithPath: indexed.path, isDirectory: true)]
+        })
+        XCTAssertTrue(inventory.complete)
+        XCTAssertTrue(inventory.urls.contains(indexed))
+        XCTAssertTrue(inventory.urls.contains(missed))
+        XCTAssertEqual(inventory.urls.filter { $0.path == indexed.path }.count, 1)
+        let shared = try file("support/shared/data").deletingLastPathComponent()
+        let owners = inventory.urls.filter { $0 == missed }.map { _ in shared }
+        XCTAssertEqual(AppScanner.sharedPaths([shared], otherClaims: PathIndex(owners), inventoryComplete: inventory.complete), [shared])
+        XCTAssertFalse(AppScanner.installedApps(roots: [directory], budget: -1).complete)
+    }
+
+    func testUnreadableAppInventoryKeepsOwnershipUnverified() throws {
+        let root = try file("unreadable/Other.app/Contents/Info.plist")
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: root.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root.path) }
+        let inventory = AppScanner.installedApps(roots: [root])
+        XCTAssertFalse(inventory.complete)
+        XCTAssertEqual(AppScanner.sharedPaths([root], otherClaims: PathIndex([]), inventoryComplete: inventory.complete), [root])
     }
 
     func testMixedPermanentWordingNeverPromisesRecovery() {
