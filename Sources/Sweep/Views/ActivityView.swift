@@ -681,6 +681,22 @@ private struct RemovalCard: View {
 
                 Divider().overlay(.white.opacity(0.10))
 
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Low-storage alert")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.white.opacity(0.9))
+                    Picker("Low-storage alert", selection: $model.lowStorageLimitGB) {
+                        Text("Off").tag(0)
+                        ForEach([10, 20, 40], id: \.self) { gb in
+                            Text("\(gb) GB").tag(gb)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                }
+
+                Divider().overlay(.white.opacity(0.10))
+
                 Toggle(isOn: $model.deletePermanently) {
                     Text("Delete permanently instead of moving to the Trash")
                         .font(.system(size: 13))

@@ -75,8 +75,28 @@ struct SweepApp: App {
             MenuBarView()
                 .environment(model)
         } label: {
-            Image(nsImage: SweepMark.menuBarImage)
+            SweepMenuBarLabel(model: model)
         }
         .menuBarExtraStyle(.window)
+    }
+}
+
+private struct SweepMenuBarLabel: View {
+    @Environment(\.openWindow) private var openWindow
+    let model: AppModel
+
+    var body: some View {
+        Image(nsImage: SweepMark.menuBarImage)
+            .onAppear { [model, openWindow] in
+                // The label is present even before either window has been opened.
+                LowStorageAlertPanel.shared.onReview = { [weak model, openWindow] in
+                    guard let model, !model.storageAlertBusy else { return }
+                    model.select(.cleanup)
+                    NSApp.setActivationPolicy(.regular)
+                    openWindow(id: "main")
+                    NSApp.activate(ignoringOtherApps: true)
+                    model.scan()
+                }
+            }
     }
 }

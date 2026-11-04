@@ -33,7 +33,8 @@ final class AppModel {
     /// The heavy readings (network, top process, ping, Trash, free space) spawn processes or
     /// go through CacheDelete, and exist only to be looked at, so they run only while one of
     /// Sweep's windows is genuinely visible. CPU and memory keep ticking slowly regardless,
-    /// because health scoring judges them over an unbroken minute.
+    /// because health scoring judges them over an unbroken minute. Low-storage alerts also
+    /// read free space at most once every ten minutes while hidden.
     ///
     /// "Visible" is read from the windows themselves rather than counted from view
     /// appear/disappear calls: a window that exists but is hidden, minimized, fully covered,
@@ -72,7 +73,8 @@ final class AppModel {
 
     private func updateForeground() {
         let showing = NSApp.windows.contains { window in
-            window.isVisible && window.occlusionState.contains(.visible)
+            window !== LowStorageAlertPanel.shared.panel
+                && window.isVisible && window.occlusionState.contains(.visible)
         }
         stats.setForeground(showing)
         memory.isForeground = showing
@@ -237,7 +239,9 @@ final class AppModel {
     }
     @ObservationIgnored private var spaceLoadTask: Task<Void, Never>?
 
-    var states: [Section: ScanState] = [:]
+    var states: [Section: ScanState] = [:] {
+        didSet { if scanningSection != nil { LowStorageAlertPanel.shared.close() } }
+    }
     /// Invalidates late results when the user leaves a scan or starts another one.
     private var scanGeneration: [Section: UUID] = [:]
 
@@ -246,7 +250,9 @@ final class AppModel {
     /// Trash deletion can take minutes when it contains many small files. Keep it off the
     /// main actor and expose one shared state so every button stays responsive and disabled.
     var isEmptyingTrash = false
-    var isCleaning = false
+    var isCleaning = false {
+        didSet { if isCleaning { LowStorageAlertPanel.shared.close() } }
+    }
     /// The tool whose results are being cleaned, which is what the working screen takes over
     /// for. Nil for the Trash: emptying it shows its own progress where it was started, and
     /// should not replace whatever tool happens to be open.
@@ -268,6 +274,7 @@ final class AppModel {
     var health: HealthReport = HealthReport(factors: [])
 
     func refreshHealth() {
+        refreshFreeSpace()
         let assessment = healthTrend.record(cpu: stats.liveCPU, memory: stats.liveMemory,
                                             pressure: HealthMonitor.memoryPressureLevel().value,
                                             swap: HealthMonitor.swapUsed())
@@ -287,7 +294,7 @@ final class AppModel {
                                          memoryStrained: healthAssessment.memoryStrained,
                                          cpuAverage: 0, warmingUp: healthAssessment.warmingUp)
             if quiet != shown { healthAssessment = assessment }
-            if healthHistory.needsRecord(at: date) {
+            if totalSpace > 0, healthHistory.needsRecord(at: date) {
                 let report = HealthMonitor.report(
                     freeSpace: freeSpace, totalSpace: totalSpace,
                     memoryPressure: stats.liveMemory, cpuLoad: stats.liveCPU,
@@ -301,14 +308,6 @@ final class AppModel {
             return
         }
 
-        // Free space goes through CacheDelete and IOKit, which made it the most expensive
-        // thing in a two-second tick. It moves slowly; ten seconds is plenty, and anything
-        // that frees space refreshes it directly.
-        let now = ProcessInfo.processInfo.systemUptime
-        if now - lastFreeSpaceRead >= 10 {
-            freeSpace = FileUtils.freeSpace()
-            lastFreeSpaceRead = now
-        }
         healthAssessment = assessment
         health = HealthMonitor.report(
             freeSpace: freeSpace,
@@ -320,16 +319,70 @@ final class AppModel {
                 ? performanceGroups.reduce(0) { $0 + $1.items.count }
                 : nil
         )
-        if healthHistory.needsRecord(at: date) {
+        if totalSpace > 0, healthHistory.needsRecord(at: date) {
             let score = health.score
             Task { await healthHistory.record(score: score, at: date) }
         }
         healthHistory.publish()
     }
 
-    var freeSpace: Int64 = FileUtils.freeSpace()
-    @ObservationIgnored private var lastFreeSpaceRead: TimeInterval = 0
-    var totalSpace: Int64 = FileUtils.totalSpace()
+    var freeSpace: Int64 = 0
+    var totalSpace: Int64 = 0
+    @ObservationIgnored private var lastFreeSpaceRead: TimeInterval?
+    @ObservationIgnored private var readingFreeSpace = false
+
+    var lowStorageLimitGB: Int = LowStorageAlert.limitGB(UserDefaults.standard.object(forKey: "sweep.storage.limitGB") as? Int) {
+        didSet {
+            UserDefaults.standard.set(lowStorageLimitGB, forKey: "sweep.storage.limitGB")
+            if lowStorageLimitGB != oldValue {
+                storageRecovered = false
+                LowStorageAlertPanel.shared.close()
+            }
+        }
+    }
+    // Bounded to one alert date and one threshold in defaults; recovery and polling stay in memory.
+    @ObservationIgnored private var lastStorageAlert = UserDefaults.standard.object(forKey: "sweep.storage.lastAlert") as? Date
+    @ObservationIgnored private var storageRecovered = false
+
+    var storageAlertBusy: Bool {
+        scanningSection != nil || isCleaning || isEmptyingTrash || restoringEntry != nil
+            || spaceLoading != nil || systemJunkStatus == .working || updater.isInstalling
+    }
+
+    private func refreshFreeSpace() {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard LowStorageAlert.shouldRead(isForeground: stats.isForeground,
+            enabled: lowStorageLimitGB != 0, isReading: readingFreeSpace,
+            lastRead: lastFreeSpaceRead, now: now) else { return }
+        lastFreeSpaceRead = now
+        readingFreeSpace = true
+        // CacheDelete can be slow. Share one read with health, with no extra timer or disk walk.
+        Task {
+            let reading = await Task.detached(priority: .utility) {
+                let values = try? URL(fileURLWithPath: "/").resourceValues(forKeys: [
+                    .volumeAvailableCapacityForImportantUsageKey, .volumeTotalCapacityKey
+                ])
+                return (free: values?.volumeAvailableCapacityForImportantUsage,
+                        total: values?.volumeTotalCapacity)
+            }.value
+            readingFreeSpace = false
+            // An explicit disk refresh may have returned a newer figure while this was waiting.
+            guard lastFreeSpaceRead == now else { return }
+            if let total = reading.total, totalSpace != Int64(total) { totalSpace = Int64(total) }
+            guard let free = reading.free, free >= 0 else { return }
+            if freeSpace != free { freeSpace = free }
+            let date = Date()
+            let decision = LowStorageAlert.decision(freeSpace: free, limitGB: lowStorageLimitGB,
+                recovered: storageRecovered, lastAlert: lastStorageAlert, now: date,
+                isBusy: storageAlertBusy)
+            if decision.show {
+                guard LowStorageAlertPanel.shared.show(freeSpace: free) else { return }
+                lastStorageAlert = date
+                UserDefaults.standard.set(date, forKey: "sweep.storage.lastAlert")
+            }
+            storageRecovered = decision.recovered
+        }
+    }
 
     // MARK: - State helpers
 
