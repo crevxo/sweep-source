@@ -36,6 +36,8 @@ final class SystemStats {
         }
     }
 
+    /// Each mach_host_self() call adds a reference that is never given back, so take one.
+    private static let hostPort = mach_host_self()
     private var timer: Timer?
     private var samplingTrash = false
     private var samplingPing = false
@@ -209,7 +211,7 @@ final class SystemStats {
         )
         let result = withUnsafeMutablePointer(to: &info) { pointer in
             pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
-                host_statistics(mach_host_self(), HOST_CPU_LOAD_INFO, $0, &count)
+                host_statistics(Self.hostPort, HOST_CPU_LOAD_INFO, $0, &count)
             }
         }
         guard result == KERN_SUCCESS else { return }
@@ -245,7 +247,7 @@ final class SystemStats {
         )
         let result = withUnsafeMutablePointer(to: &stats) { pointer in
             pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
-                host_statistics64(mach_host_self(), HOST_VM_INFO64, $0, &count)
+                host_statistics64(Self.hostPort, HOST_VM_INFO64, $0, &count)
             }
         }
         guard result == KERN_SUCCESS else { return }

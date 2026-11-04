@@ -7,7 +7,9 @@ final class AuditRegressionTests: XCTestCase {
     private var exclusions: [String] = []
 
     override func setUpWithError() throws {
-        directory = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent(".audit-" + UUID().uuidString)
+        // Inside the real home, because the safety rules refuse anything outside it: a test
+        // elsewhere could pass for that reason and not the one it means to check.
+        directory = FileUtils.home.standardizedFileURL.resolvingSymlinksInPath().appending(path: ".sweep-audit-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         exclusions = SafetyList.userProtectedPaths
     }
@@ -85,18 +87,110 @@ final class AuditRegressionTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: source), "original")
     }
 
-    /// The staged copy is inspected once, then erased in a single call. It sits alone in a
-    /// private folder by then, so a second walk only doubled the cost of every clean.
-    func testStagedFolderIsInspectedOnceThenErased() throws {
+    /// The record taken of the staged copy is what gets checked and erased. A file added after
+    /// that was never inspected, so it survives, even a protected one.
+    func testContentAddedAfterInspectionIsNotErased() throws {
         let original = try file("source/folder/original")
         let folder = original.deletingLastPathComponent()
         let snapshot = try XCTUnwrap(FileSnapshot.read(folder))
-        var inspections = 0
-        _ = try SafeFileOperations.remove(folder, expected: snapshot, permanently: true, trashHome: directory) { _ in
-            inspections += 1
+        var inspected: [String] = []
+        XCTAssertThrowsError(try SafeFileOperations.remove(folder, expected: snapshot, permanently: true, trashHome: directory,
+            inspect: { inspected.append($0); return nil }) { staged in
+            try FileManager.default.createDirectory(at: staged.appendingPathComponent("Bitwarden"), withIntermediateDirectories: true)
+            try Data("secret".utf8).write(to: staged.appendingPathComponent("Bitwarden/vault"))
+        })
+        XCTAssertEqual(inspected, ["original"])
+        XCTAssertEqual(try String(contentsOf: folder.appendingPathComponent("Bitwarden/vault")), "secret")
+    }
+
+    func testProtectedContentRefusesTheWholeFolderBeforeAnythingIsErased() throws {
+        let kept = try file("source/folder/ordinary")
+        let vault = try file("source/folder/Bitwarden/vault")
+        let folder = kept.deletingLastPathComponent()
+        let snapshot = try XCTUnwrap(FileSnapshot.read(folder))
+        XCTAssertThrowsError(try SafeFileOperations.remove(folder, expected: snapshot, permanently: true, trashHome: directory,
+            inspect: SafetyList.contentCheck(for: folder)) { _ in }) {
+            XCTAssertEqual($0.localizedDescription, "password manager data")
         }
-        XCTAssertEqual(inspections, 1)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+        XCTAssertTrue(FileUtils.exists(kept))
+        XCTAssertTrue(FileUtils.exists(vault))
+    }
+
+    func testErasingAFolderRemovesEverythingAndCountsIt() throws {
+        let inner = try file("source/folder/a/b/data")
+        let folder = inner.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let snapshot = try XCTUnwrap(FileSnapshot.read(folder))
+        let removal = try SafeFileOperations.remove(folder, expected: snapshot, permanently: true, trashHome: directory) { _ in }
+        XCTAssertFalse(FileUtils.exists(folder))
+        XCTAssertGreaterThan(removal.bytes, 0)
+    }
+
+    /// A protected path that starts pointing somewhere else must be seen before removing files.
+    func testProtectedPathIsResolvedAgainAfterAReload() throws {
+        let target = try file("moved/data").deletingLastPathComponent()
+        let alias = directory.appendingPathComponent("alias")
+        try FileManager.default.createDirectory(at: alias, withIntermediateDirectories: true)
+        SafetyList.addUserProtectedPath(alias)
+        XCTAssertFalse(SafetyList.explicitlyProtects(target))
+        try FileManager.default.removeItem(at: alias)
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: target)
+        XCTAssertFalse(SafetyList.explicitlyProtects(target), "still the cached answer")
+        SafetyList.reloadProtectedPaths()
+        XCTAssertTrue(SafetyList.explicitlyProtects(target))
+    }
+
+    func testFinderOnlyFinishesPlainPermissionFailures() {
+        func result(_ messages: [String], stopped: Bool = false) -> CleanupWorker.Result {
+            var result = CleanupWorker.Result()
+            result.entries = messages.map { CleanupEntry(originalPath: "/x", status: .failed, message: $0) }
+            result.stopped = stopped
+            return result
+        }
+        let denied = String(cString: strerror(EACCES))
+        XCTAssertTrue(AppModel.shouldFinishInFinder(result([denied])))
+        XCTAssertFalse(AppModel.shouldFinishInFinder(result([denied], stopped: true)))
+        XCTAssertFalse(AppModel.shouldFinishInFinder(result([denied, "password manager data"])))
+        XCTAssertFalse(AppModel.shouldFinishInFinder(result(["The Trash is redirected or its ownership or permissions are unsafe. Nothing was removed."])))
+        XCTAssertFalse(AppModel.shouldFinishInFinder(result([])))
+    }
+
+    /// The default inventory has to finish, or every uninstall quietly keeps all leftovers.
+    func testDefaultAppInventoryFinishesAndListsOnlyInstalledApps() {
+        let inventory = AppScanner.installedApps(budget: 15)
+        XCTAssertTrue(inventory.complete)
+        XCTAssertTrue(inventory.urls.contains { $0.path.hasPrefix("/System/Applications/") })
+        XCTAssertFalse(inventory.urls.contains { $0.path.contains(".app/") })
+        XCTAssertFalse(AppScanner.isListed(URL(fileURLWithPath: "/System/Applications/Mail.app")))
+        XCTAssertFalse(AppScanner.isListed(FileUtils.home.appending(path: "Developer/x/dist/X.app")))
+        XCTAssertTrue(AppScanner.isListed(URL(fileURLWithPath: "/Applications/Tools/X.app")))
+    }
+
+    func testSpaceLensStopsAtTheDeadlineInAFlatFolder() async throws {
+        for index in 0..<50 { _ = try file("flat/\(index)") }
+        let cancelled = Task { await SpaceLensScanner.scan(directory.appendingPathComponent("flat")) { _, _ in } }
+        cancelled.cancel()
+        let tree = await cancelled.value
+        XCTAssertLessThanOrEqual(tree.nodes.count, 50)
+        XCTAssertTrue(tree.index.isEmpty)
+    }
+
+    func testOversizedUpdatesAreRefusedBeforeUnpacking() {
+        XCTAssertTrue(UpdateChecker.archiveFits("Archive: x\n  Length Date Time Name\n---\n  6000000  1 file\n  6000000                     300 files\n"))
+        XCTAssertFalse(UpdateChecker.archiveFits("  999999999999                     3 files\n"))
+        XCTAssertFalse(UpdateChecker.archiveFits("  6000000                     900000 files\n"))
+        XCTAssertFalse(UpdateChecker.archiveFits("garbage"))
+    }
+
+    func testHistoryPagesOfExpiredRecordsAreRemoved() throws {
+        let kept = UUID(), gone = UUID()
+        let root = directory.appendingPathComponent("history")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        for name in [kept.uuidString + "-0.json", gone.uuidString + "-0.json", gone.uuidString + "-1.json", "unrelated.json"] {
+            try Data().write(to: root.appendingPathComponent(name))
+        }
+        ActivityStore.removePages(notIn: [kept], root: root)
+        let left = try FileManager.default.contentsOfDirectory(atPath: root.path).sorted()
+        XCTAssertEqual(left, [kept.uuidString + "-0.json", "unrelated.json"].sorted())
     }
 
     func testTrashAndRestorePreserveRecordedIdentity() throws {

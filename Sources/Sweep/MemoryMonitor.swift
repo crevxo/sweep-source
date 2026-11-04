@@ -141,9 +141,18 @@ final class MemoryMonitor {
             let pid = app.processIdentifier
             MainActor.assumeIsolated { self?.lastActive[pid] = Date() }
         }
+        // Leaving counts as use too: 40 minutes in an app ends now, not when it was opened.
+        deactivationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didDeactivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+            let pid = app.processIdentifier
+            MainActor.assumeIsolated { self?.lastActive[pid] = Date() }
+        }
     }
 
     @ObservationIgnored private var activationObserver: NSObjectProtocol?
+    @ObservationIgnored private var deactivationObserver: NSObjectProtocol?
     @ObservationIgnored private var lastActive: [pid_t: Date] = [:]
     /// How long an app must have gone unused before Sweep will suggest quitting it.
     private let idleBeforeSuggesting: TimeInterval = 30 * 60
@@ -161,7 +170,11 @@ final class MemoryMonitor {
     }
 
     private func isIdle(_ hog: MemoryHog) -> Bool {
-        guard let last = lastActive[hog.id] else { return true }
+        // Never seen in front, so it just launched in the background: its half hour starts now.
+        guard let last = lastActive[hog.id] else {
+            lastActive[hog.id] = Date()
+            return false
+        }
         return Date().timeIntervalSince(last) >= idleBeforeSuggesting
     }
 

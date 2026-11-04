@@ -113,29 +113,19 @@ enum FileUtils {
     /// saved; Downloads, Desktop and Documents are also walked directly in case it comes back
     /// empty. Library, the Trash, Developer, and anything inside a git repository (your own
     /// build output) are left out.
-    static func installerFiles() -> [URL] {
+    static func installerFiles(deadline: Date = Date().addingTimeInterval(8)) -> [URL] {
         let wanted: Set<String> = ["dmg", "pkg", "iso"]
         var found = Set<URL>()
 
-        let query = Process()
-        query.executableURL = URL(fileURLWithPath: "/usr/bin/mdfind")
-        query.arguments = ["-onlyin", home.path,
-                           "kMDItemFSName == '*.dmg'c || kMDItemFSName == '*.pkg'c || kMDItemFSName == '*.iso'c"]
-        let pipe = Pipe()
-        query.standardOutput = pipe
-        query.standardError = FileHandle.nullDevice
-        if (try? query.run()) != nil {
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            query.waitUntilExit()
-            for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
-                found.insert(URL(fileURLWithPath: String(line)).standardizedFileURL)
-            }
-        }
+        found.formUnion(spotlight(["-onlyin", home.path,
+            "kMDItemFSName == '*.dmg'c || kMDItemFSName == '*.pkg'c || kMDItemFSName == '*.iso'c"], deadline: deadline)
+            .map(\.standardizedFileURL))
         for folder in ["Downloads", "Desktop", "Documents"] {
             guard let walker = FileManager.default.enumerator(
                 at: home.appending(path: folder), includingPropertiesForKeys: nil,
                 options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { continue }
             for case let url as URL in walker {
+                if ScanWork.isCancelled || Date() > deadline { break }
                 if walker.level > 3 { walker.skipDescendants(); continue }
                 if wanted.contains(url.pathExtension.lowercased()) { found.insert(url.standardizedFileURL) }
             }
@@ -152,6 +142,32 @@ enum FileUtils {
                 && !insideGitRepository(url)
                 && (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true
         }).sorted { $0.path < $1.path }
+    }
+
+    /// Runs a Spotlight query, giving up on cancellation or at the deadline. An empty result
+    /// says nothing about the disk: Spotlight can be off, rebuilding, or filtered.
+    static func spotlight(_ arguments: [String], deadline: Date) -> [URL] {
+        let query = Process()
+        query.executableURL = URL(fileURLWithPath: "/usr/bin/mdfind")
+        query.arguments = arguments
+        let pipe = Pipe()
+        query.standardOutput = pipe
+        query.standardError = FileHandle.nullDevice
+        guard (try? query.run()) != nil else { return [] }
+
+        // Read on the side: a full pipe would otherwise stall the query this loop is watching.
+        let reader = DispatchSemaphore(value: 0)
+        nonisolated(unsafe) var data = Data()
+        DispatchQueue.global(qos: .utility).async {
+            data = pipe.fileHandleForReading.readDataToEndOfFile()
+            reader.signal()
+        }
+        while query.isRunning {
+            if ScanWork.isCancelled || Date() > deadline { query.terminate(); break }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        reader.wait()
+        return String(decoding: data, as: UTF8.self).split(separator: "\n").map { URL(fileURLWithPath: String($0)) }
     }
 
     private static func insideGitRepository(_ url: URL) -> Bool {

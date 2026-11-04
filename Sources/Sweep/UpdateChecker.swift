@@ -137,6 +137,11 @@ final class UpdateChecker {
         }
         let archive = scratch.url.appending(path: "update.zip")
         try FileManager.default.moveItem(at: temporary, to: archive)
+        // Limits come before unpacking: the signature can only be checked on an unpacked app.
+        let downloaded = (try? archive.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? Int.max
+        guard downloaded <= maximumDownload, let listing = zipListing(archive), archiveFits(listing) else {
+            throw Failure(message: "The download is larger than any Sweep update should be, so it was not unpacked.")
+        }
         let unpacked = try scratch.makePrivateDirectory()
         let unzip = Process()
         unzip.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
@@ -144,13 +149,40 @@ final class UpdateChecker {
         unzip.standardOutput = FileHandle.nullDevice
         unzip.standardError = FileHandle.nullDevice
         try unzip.run()
-        unzip.waitUntilExit()
+        let unpackDeadline = Date().addingTimeInterval(60)
+        while unzip.isRunning {
+            if Date() > unpackDeadline { unzip.terminate(); unzip.waitUntilExit(); throw Failure(message: "The download took too long to unpack.") }
+            try await Task.sleep(for: .milliseconds(50))
+        }
         guard unzip.terminationStatus == 0 else { throw Failure(message: "The downloaded file was not a readable zip.") }
         guard let app = findApp(in: unpacked.url) else { throw Failure(message: "No app was found inside the download.") }
         try UpdateInstaller.validate(app, requirement: requirement, version: update.version, current: currentVersion,
                                      identifier: Bundle.main.bundleIdentifier ?? "com.santiago.sweep")
         handedOff = true
         return UpdateInstaller.Package(app: app, scratch: scratch.url, scratchIdentity: identity)
+    }
+
+    private nonisolated static let maximumDownload = 200 * 1024 * 1024
+
+    /// The last line of `unzip -l`: total bytes when unpacked, then the number of files.
+    nonisolated static func archiveFits(_ listing: String) -> Bool {
+        guard let last = listing.split(whereSeparator: \.isNewline).last else { return false }
+        let fields = last.split(separator: " ")
+        guard fields.count >= 2, let bytes = Int64(fields[0]), let files = Int(fields[1]) else { return false }
+        return bytes <= 500 * 1024 * 1024 && files <= 20_000
+    }
+
+    private nonisolated static func zipListing(_ archive: URL) -> String? {
+        let list = Process()
+        list.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
+        list.arguments = ["-l", archive.path]
+        let pipe = Pipe()
+        list.standardOutput = pipe
+        list.standardError = FileHandle.nullDevice
+        guard (try? list.run()) != nil else { return nil }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        list.waitUntilExit()
+        return list.terminationStatus == 0 ? String(decoding: data, as: UTF8.self) : nil
     }
 
     private nonisolated static func findApp(in directory: URL) -> URL? {

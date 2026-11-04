@@ -10,6 +10,7 @@ enum SpaceLensScanner {
     /// Smaller folders measure instantly when opened, so they are not worth holding in memory.
     private static let smallestIndexedFolder: Int64 = 5 * 1024 * 1024
     private static let largestIndexedListing = 5_000
+    private static let largestReturnedListing = 20_000
     /// About 20 MB of listings. On 8 GB of RAM the map must not cost more than it shows.
     static let indexedNodeLimit = 60_000
 
@@ -88,6 +89,10 @@ enum SpaceLensScanner {
         var finished = 0
 
         func visit(_ index: Int) {
+            guard !ScanWork.isCancelled, Date() < deadline else {
+                lock.withLock { incomplete = true }
+                return
+            }
             let child = children[index]
             guard let values = try? child.resourceValues(forKeys: keySet) else { return }
             var size: Int64 = 0
@@ -127,6 +132,7 @@ enum SpaceLensScanner {
         if !incomplete, depth > 0, total >= smallest, listing.count <= largestIndexedListing {
             collector.add(folder, nodes: listing, size: total)
         }
-        return (listing, total, !incomplete)
+        // One enormous folder should not hold every entry in memory; its total still counts them.
+        return (Array(listing.prefix(largestReturnedListing)), total, !incomplete)
     }
 }

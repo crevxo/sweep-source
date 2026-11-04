@@ -89,6 +89,12 @@ enum SafetyList {
 
     private static var userProtectedKeys: [String] { protectedCache().keys }
 
+    /// Resolving is cached for scans, but a protected path can start pointing elsewhere, so
+    /// anything about to remove files asks for a fresh answer first.
+    static func reloadProtectedPaths() {
+        cacheLock.withLock { cache = nil }
+    }
+
     /// Resolved once and reused until the list changes; resolving every entry's symlinks for
     /// every file scanned was most of the cost of a duplicate scan.
     private static let cacheLock = NSLock()
@@ -199,37 +205,20 @@ enum SafetyList {
         return !isProtected(normalized)
     }
 
-    /// A removable parent must not carry protected descendants along with it.
-    /// This disk walk runs only in the cleanup worker, never while drawing a row.
-    static func removalProtectionReason(for url: URL, appBundle: Bool = false, inspecting staged: URL? = nil) -> String? {
-        if appBundle && staged == nil {
-            guard canUninstall(url) else { return "This app is protected." }
-        } else if !appBundle, let reason = protectionReason(for: url) { return reason }
-        let root = staged ?? url
-        guard let values = try? root.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]) else {
-            return "Could not inspect this item."
-        }
-        if values.isSymbolicLink == true || values.isDirectory != true { return nil }
-        var unreadable = false
-        // Resolved once; symlinked children are skipped below, so a child's real path is the
-        // resolved root plus its relative path.
-        let resolvedRoot = url.standardizedFileURL.resolvingSymlinksInPath().path
-        guard let walker = FileManager.default.enumerator(
-            at: root, includingPropertiesForKeys: [.isSymbolicLinkKey], options: [],
-            errorHandler: { _, _ in unreadable = true; return false }
-        ) else { return "Could not inspect this folder." }
-        for case let child as URL in walker {
-            if (try? child.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true { continue }
-            let relative = String(child.path.dropFirst(root.path.count + 1))
-            let key = pathKey(resolvedRoot + "/" + relative)
+    /// A removable parent must not carry protected descendants along with it. Returns the
+    /// check for one path inside `url`, relative to it. Symlinks inside are never followed by
+    /// removal, so each path's real location is the resolved root plus its relative path.
+    static func contentCheck(for url: URL, appBundle: Bool = false) -> (String) -> String? {
+        let root = url.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath()
+            .appendingPathComponent(url.lastPathComponent).path
+        return { relative in
+            let key = pathKey(root + "/" + relative)
             // System app bundles have been validated separately; still honor explicit exclusions.
             if appBundle && !key.hasPrefix(homeKey + "/") {
-                if explicitlyProtects(key: key) {
-                    return "Contains a protected item."
-                }
-            } else if let reason = protectionReason(key: key) { return reason }
+                return explicitlyProtects(key: key) ? "Contains a protected item." : nil
+            }
+            return protectionReason(key: key)
         }
-        return unreadable ? "Could not inspect everything in this folder." : nil
     }
 
     /// Convenience for scanners: drop anything protected before it is ever offered.

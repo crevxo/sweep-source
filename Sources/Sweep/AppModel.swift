@@ -563,6 +563,9 @@ final class AppModel {
             spaceLoadTask?.cancel()
             spaceLoading = nil
             spaceCache = [:]
+            // Marks hold the size and identity from before; cleaning from them would use stale
+            // facts or refuse with no visible reason.
+            spaceMarked = [:]
         }
         scanGeneration[section] = UUID()
         states[section] = .idle
@@ -986,35 +989,56 @@ final class AppModel {
             await activity.add(result, kind: "Trash")
             cleanupFailures = result.failures
             if let error = activity.persistenceError { cleanupFailures.append(error) }
+            if result.removed > 0 { Sound.removed() }
+            var detail = (result.stopped ? "Stopped. " : "") + "\(result.removed) item(s) permanently removed."
+            if result.failures.isEmpty {
+                trashNote = nil
+            } else if Self.shouldFinishInFinder(result) {
+                // Items installers put in the Trash are often owned by the system (an old Word.app,
+                // say), and Sweep cannot erase those without a password. Finder can, and asks for
+                // it itself. Sweep stays busy meanwhile: a clean started now would move files
+                // into the Trash that this empty would then erase.
+                trashNote = "Finder needs your password"
+                let locked = result.entries.filter { $0.status == .failed }.map(\.originalPath)
+                let remaining = await Task.detached(priority: .userInitiated) {
+                    let finder = Process()
+                    finder.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+                    finder.arguments = ["-e", "tell application \"Finder\" to empty trash"]
+                    finder.standardOutput = FileHandle.nullDevice
+                    finder.standardError = FileHandle.nullDevice
+                    if (try? finder.run()) != nil { finder.waitUntilExit() }
+                    return locked.filter { FileManager.default.fileExists(atPath: $0) }.count
+                }.value
+                if remaining == 0 {
+                    trashNote = nil
+                    cleanupFailures = []
+                    detail += " Finder removed \(locked.count) more."
+                } else {
+                    trashNote = "Still in the Trash: \(remaining)"
+                    detail += " Some items could not be removed."
+                }
+            } else {
+                trashNote = "Some items could not be removed"
+                detail += " Some items could not be removed."
+            }
             isEmptyingTrash = false
             isCleaning = false
             cleanupStop = nil
             refreshDiskNumbers()
-            if result.removed > 0 { Sound.removed() }
-            // Items installers put in the Trash are often owned by the system (an old Word.app,
-            // say), and Sweep cannot erase those without a password. Finder can, and asks for
-            // it itself, so the job is handed over rather than silently left half done.
-            let locked = result.entries.filter { $0.status == .failed && $0.message?.localizedCaseInsensitiveContains("permission") == true }
-            if !locked.isEmpty {
-                // Short enough for one line in the menu bar tile; the full reason is on hover.
-                trashNote = "Finder needs your password"
-                Task.detached {
-                    let finder = Process()
-                    finder.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-                    finder.arguments = ["-e", "tell application \"Finder\" to empty trash"]
-                    try? finder.run()
-                    finder.waitUntilExit()
-                    await MainActor.run { self.stats.sampleTrash() }
-                }
-            } else if !result.failures.isEmpty {
-                trashNote = "Some items could not be removed"
-            }
             stats.sampleTrash()
             invalidateOtherSections()
             completion = CleanupSummary(freed: result.bytes, itemCount: result.removed, freeBefore: before,
-                freeAfter: freeSpace, verb: "Emptied Trash",
-                detail: (result.stopped ? "Stopped. " : "") + "\(result.removed) item(s) permanently removed."
-                    + (result.failures.isEmpty ? "" : " Some items could not be removed."))
+                freeAfter: freeSpace, verb: "Emptied Trash", detail: detail)
+        }
+    }
+
+    /// Finder empties the whole Trash, so it only finishes the job when every failure was
+    /// plain lack of permission. A safety refusal means Sweep chose not to erase something,
+    /// and pressing Stop means stop.
+    nonisolated static func shouldFinishInFinder(_ result: CleanupWorker.Result) -> Bool {
+        let failed = result.entries.filter { $0.status == .failed }
+        return !result.stopped && !failed.isEmpty && failed.allSatisfy {
+            $0.message == String(cString: strerror(EACCES)) || $0.message == String(cString: strerror(EPERM))
         }
     }
 

@@ -8,7 +8,9 @@ final class SafetyRegressionTests: XCTestCase {
     private var exclusions: [String] = []
 
     override func setUpWithError() throws {
-        directory = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent(".sweep-test-" + UUID().uuidString)
+        // Inside the real home, because the safety rules refuse anything outside it: a test
+        // elsewhere could pass for that reason and not the one it means to check.
+        directory = FileUtils.home.standardizedFileURL.resolvingSymlinksInPath().appending(path: ".sweep-test-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         exclusions = SafetyList.userProtectedPaths
     }
@@ -92,6 +94,7 @@ final class SafetyRegressionTests: XCTestCase {
         XCTAssertEqual(result.removed, 0)
         XCTAssertEqual(result.bytes, 0)
         XCTAssertEqual(result.nodes.count, 1)
+        XCTAssertEqual(result.entries.first?.message, "password manager data")
         XCTAssertTrue(FileUtils.exists(vault))
     }
 

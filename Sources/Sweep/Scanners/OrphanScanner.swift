@@ -115,19 +115,7 @@ enum OrphanScanner {
     /// Every app bundle Spotlight knows about, including apps outside /Applications. Otherwise,
     /// anything installed by Homebrew or living in a subfolder looks abandoned.
     private static func installedAppPaths() -> [URL] {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/mdfind")
-        process.arguments = ["kMDItemContentType == 'com.apple.application-bundle'"]
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-
-        var found: [URL] = []
-        if (try? process.run()) != nil {
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            found = String(decoding: data, as: UTF8.self).split(separator: "\n").map { URL(fileURLWithPath: String($0)) }
-        }
+        var found = FileUtils.spotlight(["kMDItemContentType == 'com.apple.application-bundle'"], deadline: Date().addingTimeInterval(8))
         // Spotlight can come back empty without an error (indexing off, rebuilding, or
         // filtered), and then every app would look uninstalled. The usual folders are listed
         // directly as well, so the answer never rests on Spotlight alone.

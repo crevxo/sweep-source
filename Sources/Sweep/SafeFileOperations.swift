@@ -97,7 +97,7 @@ final class DirectoryHandle {
                 $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXNAMLEN) + 1) { String(cString: $0) }
             }
             if name != "." && name != ".." { result.append(name) }
-            guard result.count <= 100_000 else { throw RestoreFailure("This folder has too many items to remove safely in one operation.") }
+            guard result.count <= 1_000_000 else { throw RestoreFailure("This folder has too many items to remove safely in one operation.") }
         }
         guard errno == 0 else { throw Self.failure() }
         return result
@@ -169,8 +169,13 @@ enum SafeFileOperations {
         return url.deletingLastPathComponent().standardizedFileURL == trash.url.standardizedFileURL
     }
 
+    /// Moves the item into a private folder, records exactly what is in it through held
+    /// directory handles, and works only from that record. `inspect` sees each path inside,
+    /// relative to the item, and returns a reason to refuse. Anything that appears afterwards
+    /// was never inspected, so it is never erased.
     static func remove(_ url: URL, expected: FileSnapshot, permanently: Bool, trashHome: URL = FileUtils.home,
                        afterOpening: (() throws -> Void)? = nil,
+                       inspect: ((String) -> String?)? = nil,
                        validate: (URL) throws -> Void) throws -> Removal {
         let parent = try DirectoryHandle(url.deletingLastPathComponent())
         try afterOpening?()
@@ -187,18 +192,24 @@ enum SafeFileOperations {
             guard let moved = holding.snapshot(name), expected.matchesMoved(moved) else {
                 throw RestoreFailure("This item changed while it was being moved. Nothing was erased.")
             }
+            let tree = try Tree(parent: holding, name: name)
+            if let inspect {
+                try tree.forEachDescendant { relative in
+                    if let reason = inspect(relative) { throw RestoreFailure(reason) }
+                }
+            }
             try validate(staged)
-            let bytes = FileUtils.size(of: staged)
+            // `validate` reads by path, so make sure that path was still the folder we hold.
+            guard FileIdentity.read(holding.url) == holding.identity else {
+                throw RestoreFailure("The holding folder changed. Nothing was erased.")
+            }
             if permanently {
-                // The item now sits alone in a private folder with its identity verified, and
-                // removal never follows symlinks, so it is erased in one call rather than file by
-                // file. Per-file moves made a large clean several times slower.
-                try FileManager.default.removeItem(at: staged)
-                return Removal(bytes: bytes, identity: expected.identity)
+                try tree.erase(parent: holding, name: name)
+                return Removal(bytes: tree.bytes, identity: expected.identity)
             }
             let trashName = UUID().uuidString + "-" + name
             try holding.move(name, to: trash, as: trashName)
-            return Removal(bytes: bytes, trashURL: trash.url.appendingPathComponent(trashName), identity: expected.identity)
+            return Removal(bytes: tree.bytes, trashURL: trash.url.appendingPathComponent(trashName), identity: expected.identity)
         } catch {
             // An exclusive rollback never replaces newer work at the original location.
             if holding.snapshot(name) != nil {
@@ -217,22 +228,23 @@ enum SafeFileOperations {
 
         init(parent: DirectoryHandle, name: String, count: inout Int, depth: Int) throws {
             count += 1
-            guard count <= 100_000, depth <= 128, let info = parent.snapshot(name) else {
+            var info = stat()
+            guard count <= 1_000_000, depth <= 128, fstatat(parent.fd, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else {
                 throw RestoreFailure("Could not inspect the whole item safely. Nothing was erased.")
             }
-            snapshot = info
-            if info.isDirectory {
+            snapshot = FileSnapshot(info)
+            if snapshot.isDirectory {
                 let directory = try DirectoryHandle(parent: parent, name: name)
                 for child in try directory.names() {
                     let tree = try Tree(parent: directory, name: child, count: &count, depth: depth + 1)
                     bytes += tree.bytes
                     children.append((child, tree))
                 }
-                guard parent.snapshot(name) == info else { throw RestoreFailure("The folder changed while being inspected.") }
-            } else if !info.isSymlink {
-                var raw = stat()
-                guard fstatat(parent.fd, name, &raw, AT_SYMLINK_NOFOLLOW) == 0 else { throw DirectoryHandle.failure() }
-                bytes = Int64(raw.st_blocks) * 512
+                guard let now = parent.snapshot(name), now.matchesMoved(snapshot) else {
+                    throw RestoreFailure("The folder changed while being inspected.")
+                }
+            } else if !snapshot.isSymlink {
+                bytes = Int64(info.st_blocks) * 512
             }
         }
 
@@ -241,26 +253,27 @@ enum SafeFileOperations {
             try self.init(parent: parent, name: name, count: &count, depth: 0)
         }
 
-        func erase(parent: DirectoryHandle, name: String, quarantine: DirectoryHandle) throws {
-            guard parent.snapshot(name) == snapshot else { throw RestoreFailure("An item changed during cleanup. Remaining files were kept.") }
-            let stagedName = UUID().uuidString
-            try parent.move(name, to: quarantine, as: stagedName)
-            do {
-                guard let moved = quarantine.snapshot(stagedName), snapshot.matchesMoved(moved) else {
-                    throw RestoreFailure("An item changed during cleanup. Nothing more was erased.")
-                }
-                if snapshot.isDirectory {
-                    let directory = try DirectoryHandle(parent: quarantine, name: stagedName)
-                    guard directory.identity == snapshot.identity else { throw RestoreFailure("The folder changed during cleanup.") }
-                    for (child, tree) in children { try tree.erase(parent: directory, name: child, quarantine: quarantine) }
-                    guard try directory.names().isEmpty else { throw RestoreFailure("The folder changed during cleanup. Remaining files were kept.") }
-                }
-                guard unlinkat(quarantine.fd, stagedName, snapshot.isDirectory ? AT_REMOVEDIR : 0) == 0 else { throw DirectoryHandle.failure() }
-            } catch {
-                do { try quarantine.move(stagedName, to: parent, as: name) }
-                catch { throw Failure(message: "Cleanup stopped. Remaining files are preserved at \(quarantine.url.appendingPathComponent(stagedName).path).",
-                    recoveryURL: quarantine.url.appendingPathComponent(stagedName)) }
-                throw error
+        /// Symlinks are skipped: removing one never touches what it points at.
+        func forEachDescendant(under prefix: String = "", _ body: (String) throws -> Void) rethrows {
+            for (name, tree) in children where !tree.snapshot.isSymlink {
+                let relative = prefix.isEmpty ? name : prefix + "/" + name
+                try body(relative)
+                try tree.forEachDescendant(under: relative, body)
+            }
+        }
+
+        func erase(parent: DirectoryHandle, name: String) throws {
+            guard let now = parent.snapshot(name), now.matchesMoved(snapshot) else {
+                throw RestoreFailure("An item changed during cleanup. Remaining files were kept.")
+            }
+            if snapshot.isDirectory {
+                let directory = try DirectoryHandle(parent: parent, name: name)
+                guard directory.identity == snapshot.identity else { throw RestoreFailure("The folder changed during cleanup.") }
+                for (child, tree) in children { try tree.erase(parent: directory, name: child) }
+            }
+            guard unlinkat(parent.fd, name, snapshot.isDirectory ? AT_REMOVEDIR : 0) == 0 else {
+                if errno == ENOTEMPTY { throw RestoreFailure("The folder changed during cleanup. Remaining files were kept.") }
+                throw DirectoryHandle.failure()
             }
         }
     }
@@ -275,7 +288,7 @@ enum SafeFileOperations {
             try? holding.move("contents", to: parent, as: url.lastPathComponent)
             throw RestoreFailure("The temporary folder changed and was kept.")
         }
-        try Tree(parent: holding, name: "contents").erase(parent: holding, name: "contents", quarantine: holding)
+        try Tree(parent: holding, name: "contents").erase(parent: holding, name: "contents")
     }
 
     static func restore(source: URL, destination: URL, identity: FileIdentity,

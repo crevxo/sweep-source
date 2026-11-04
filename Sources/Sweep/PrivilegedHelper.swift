@@ -170,6 +170,7 @@ enum PrivilegedHelper {
         process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
         // The verified script, fixed literals, validated identifiers and encoded exclusions
         // are each single-quoted for the shell.
+        SafetyList.reloadProtectedPaths()
         let exclusions = SafetyList.userProtectedPaths.map { "--exclude=" + Data($0.utf8).base64EncodedString() }
         let words = (["/bin/bash", "-c", scriptText, "sweep-privileged", operation] + arguments + exclusions)
             .map { "'" + $0.replacingOccurrences(of: "'", with: "'\\''") + "'" }

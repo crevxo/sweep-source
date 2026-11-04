@@ -116,11 +116,25 @@ final class ActivityStore {
             records = Array(updated.0.prefix(300))
             defaults.set(updated.1, forKey: Self.key)
             persistenceError = nil
+            let kept = Set(records.map(\.id))
+            let root = historyDirectory
+            Task.detached(priority: .utility) { Self.removePages(notIn: kept, root: root) }
         } catch {
             // Keep recovery details in memory if storage failed; never silently discard them.
             records.insert(CleanRecord(date: Date(), bytes: result.bytes, items: result.removed, kind: kind,
                 entries: result.entries, reclaimedBytes: result.bytes - result.trashed, movedBytes: result.trashed), at: 0)
             persistenceError = "Cleanup history could not be saved: " + error.localizedDescription
+        }
+    }
+
+    /// Detail pages of records that have aged out. Only ever files named like a page, and only
+    /// after the shorter list has been saved, so nothing still listed can lose its details.
+    nonisolated static func removePages(notIn kept: Set<UUID>, root: URL) {
+        let files = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
+        for file in files where file.pathExtension == "json" {
+            let name = file.deletingPathExtension().lastPathComponent
+            guard let id = UUID(uuidString: String(name.prefix(36))), !kept.contains(id) else { continue }
+            try? FileManager.default.removeItem(at: file)
         }
     }
 

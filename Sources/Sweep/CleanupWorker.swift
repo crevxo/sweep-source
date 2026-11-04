@@ -53,9 +53,10 @@ enum CleanupWorker {
             tick.name = url.lastPathComponent
             request.progress?(tick)
             defer { tick.completed += 1; request.progress?(tick) }
+            SafetyList.reloadProtectedPaths()
             let inTrash = SafeFileOperations.isTrashChild(url, home: request.trashHome)
-            // Shallow here; the full walk of everything inside runs once on the staged copy, where
-            // nothing can change under it. Walking it here as well tripled the cost of a clean.
+            // Shallow here; everything inside is checked once, against the record taken of the
+            // staged copy. Walking it here as well tripled the cost of a clean.
             let refusal: String? = inTrash && permanently ? nil
                 : appBundle ? (SafetyList.canUninstall(url) ? nil : "This app is protected.")
                 : SafetyList.protectionReason(for: url)
@@ -73,10 +74,8 @@ enum CleanupWorker {
                         throw RestoreFailure("The background job could not be stopped safely. Its file was kept.")
                     }
                 }
-                let removed = try SafeFileOperations.remove(url, expected: expected, permanently: permanently, trashHome: request.trashHome) { staged in
-                    if !(inTrash && permanently), let reason = SafetyList.removalProtectionReason(for: url, appBundle: appBundle, inspecting: staged) {
-                        throw RestoreFailure(reason)
-                    }
+                let removed = try SafeFileOperations.remove(url, expected: expected, permanently: permanently, trashHome: request.trashHome,
+                    inspect: inTrash && permanently ? nil : SafetyList.contentCheck(for: url, appBundle: appBundle)) { staged in
                     if appBundle, Bundle(url: staged)?.bundleIdentifier != bundleID { throw RestoreFailure("The app changed since the scan.") }
                     if let fingerprint, DuplicateScanner.fingerprint(staged) != fingerprint { throw RestoreFailure("The duplicate changed since the scan.") }
                 }

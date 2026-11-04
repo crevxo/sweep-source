@@ -10,13 +10,23 @@ enum AppScanner {
         var complete: Bool
     }
 
+    /// Every installed app, to know who else owns a file. The app folders are walked directly;
+    /// apps kept anywhere else come from Spotlight, since walking the whole disk never finishes.
+    /// If Spotlight says nothing, the home folder is walked instead. `complete` is only false
+    /// when one of these could not be read, because then a file's other owner may be unseen.
     static func installedApps(roots: [URL]? = nil, budget: TimeInterval = 20) -> Inventory {
-        let roots = roots ?? [URL(fileURLWithPath: "/Applications"), URL(fileURLWithPath: "/System/Applications"),
-                              FileUtils.home, URL(fileURLWithPath: "/Volumes"), URL(fileURLWithPath: "/")]
         let deadline = Date().addingTimeInterval(budget)
+        var walked = roots ?? [URL(fileURLWithPath: "/Applications"), URL(fileURLWithPath: "/System/Applications"),
+                               FileUtils.home.appending(path: "Applications")]
         var found = Set<URL>()
+        if roots == nil {
+            let indexed = FileUtils.spotlight(["kMDItemContentType == 'com.apple.application-bundle'"], deadline: deadline)
+                .filter { !$0.path.contains("/.Trash/") && !$0.path.contains(".app/") && FileUtils.exists($0) }
+            found.formUnion(indexed.map { $0.standardizedFileURL.resolvingSymlinksInPath() })
+            if indexed.isEmpty { walked.append(FileUtils.home) }
+        }
         var complete = true
-        for root in roots where FileUtils.exists(root) {
+        for root in walked where FileUtils.exists(root) {
             guard let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isSymbolicLinkKey],
                 options: [.skipsPackageDescendants], errorHandler: { _, _ in complete = false; return true }) else {
                 complete = false
@@ -24,7 +34,7 @@ enum AppScanner {
             }
             for case let url as URL in walker {
                 if ScanWork.isCancelled || Date() > deadline { return Inventory(urls: Array(found), complete: false) }
-                if [".Trash", ".Trashes"].contains(url.lastPathComponent) { walker.skipDescendants(); continue }
+                if [".Trash", ".Trashes", "Library"].contains(url.lastPathComponent) { walker.skipDescendants(); continue }
                 if url.pathExtension.lowercased() == "app" {
                     found.insert(url.standardizedFileURL.resolvingSymlinksInPath())
                     walker.skipDescendants()
@@ -32,6 +42,13 @@ enum AppScanner {
             }
         }
         return Inventory(urls: Array(found), complete: complete)
+    }
+
+    /// What the Applications screen lists: apps you installed, not system apps or ones that
+    /// merely sit somewhere on disk, like a build output.
+    static func isListed(_ app: URL) -> Bool {
+        let path = app.path
+        return path.hasPrefix("/Applications/") || path.hasPrefix(FileUtils.home.appending(path: "Applications").path + "/")
     }
 
     static func unclaimedIdentifiers(_ ids: [String], inventory: Inventory) -> [String] {
@@ -96,6 +113,8 @@ enum AppScanner {
             let shared = Set(pending[index].sharedFiles)
             pending[index].leftovers.removeAll { shared.contains($0) }
         }
+        // Every app counted as a possible owner above; only these are shown and measured.
+        pending.removeAll { !isListed($0.bundle) }
 
         // Flatten every path that needs measuring into one list, size them all together,
         // then hand the results back to the app they belong to.
