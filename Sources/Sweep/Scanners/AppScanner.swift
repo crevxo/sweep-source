@@ -100,6 +100,7 @@ enum AppScanner {
         }
 
         let looseChildren = Self.looseChildren()
+        let running = Set(NSWorkspace.shared.runningApplications.compactMap { $0.bundleURL?.standardizedFileURL })
         var pending: [Pending] = []
         for (index, bundle) in bundles.enumerated() {
             if ScanWork.isCancelled { return [] }
@@ -108,6 +109,7 @@ enum AppScanner {
 
             let info = plist(at: bundle.appending(path: "Contents/Info.plist"))
             let bundleID = info?["CFBundleIdentifier"] as? String
+            let leftovers = supportFiles(name: name, bundleID: bundleID, looseChildren: looseChildren)
             pending.append(Pending(
                 name: name,
                 bundle: bundle,
@@ -115,8 +117,10 @@ enum AppScanner {
                 version: (info?["CFBundleShortVersionString"] as? String)
                     ?? (info?["CFBundleVersion"] as? String),
                 summary: appSummary(for: bundle, info: info, name: name),
-                lastUsed: lastUsedDate(for: bundle),
-                leftovers: supportFiles(name: name, bundleID: bundleID, looseChildren: looseChildren)
+                lastUsed: lastUsed(recorded: lastUsedDate(for: bundle),
+                                   running: running.contains(bundle.standardizedFileURL),
+                                   dataChanged: leftovers.compactMap(FileUtils.lastModified)),
+                leftovers: leftovers
             ))
         }
 
@@ -177,6 +181,18 @@ enum AppScanner {
     /// Two sources: Homebrew's curated per-app list where it has one, plus the naming
     /// conventions below for everything else. The curated list catches the paths guessing
     /// misses — cookies, shared file lists, helper caches under different names.
+    /// Many apps file their data under the company: com.google.Chrome keeps it in Google/Chrome,
+    /// which is where the 12 GB of a Chrome install lives. Only that exact product folder, never
+    /// the company folder, which other apps from the same company share.
+    static func vendorFolder(in root: URL, bundleID: String?) -> URL? {
+        let parts = bundleID?.lowercased().split(separator: ".").map(String.init) ?? []
+        guard parts.count >= 3, let product = parts.last, parts[1].count > 2, product.count > 2 else { return nil }
+        func child(_ folder: URL, _ name: String) -> URL? {
+            FileUtils.children(of: folder).first { $0.lastPathComponent.lowercased() == name }
+        }
+        return child(root, parts[1]).flatMap { child($0, product) }
+    }
+
     static func supportFiles(name: String, bundleID: String?, looseChildren: [URL]? = nil) -> [URL] {
         var found: [URL] = CaskCatalog.leftovers(forAppNamed: name + ".app")
         var keys: [String] = [name]
@@ -204,6 +220,10 @@ enum AppScanner {
                 let candidate = h.appending(path: folder).appending(path: key + suffix)
                 if FileUtils.exists(candidate) { found.append(candidate) }
             }
+        }
+
+        for folder in ["Library/Application Support", "Library/Caches"] {
+            if let nested = vendorFolder(in: h.appending(path: folder), bundleID: bundleID) { found.append(nested) }
         }
 
         // Several folders name things with a team-ID prefix, a suffix, or the app's name
@@ -302,6 +322,15 @@ enum AppScanner {
     }
 
     /// Spotlight records when each app was last launched.
+    /// macOS's record is often just missing, as it is for Chrome here, which says nothing about
+    /// whether the app was ever opened. An app writes to its own data when it runs, so that
+    /// fills the gap. A background updater can make this look more recent than it was, which
+    /// errs toward not suggesting removal.
+    static func lastUsed(recorded: Date?, running: Bool, dataChanged: [Date], now: Date = Date()) -> Date? {
+        if running { return now }
+        return ([recorded] + dataChanged.map(Optional.some)).compactMap { $0 }.max()
+    }
+
     private static func lastUsedDate(for url: URL) -> Date? {
         guard let item = MDItemCreate(nil, url.path as CFString) else { return nil }
         let value = MDItemCopyAttribute(item, "kMDItemLastUsedDate" as CFString)

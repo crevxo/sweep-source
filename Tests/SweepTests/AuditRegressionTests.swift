@@ -116,6 +116,25 @@ final class AuditRegressionTests: XCTestCase {
         XCTAssertTrue(FileUtils.exists(vault))
     }
 
+    /// Chrome has no last-used date in macOS's records, and it showed as never opened.
+    func testLastUsedFallsBackToTheAppsOwnData() {
+        let now = Date(), week = now.addingTimeInterval(-7 * 86_400), year = now.addingTimeInterval(-365 * 86_400)
+        XCTAssertEqual(AppScanner.lastUsed(recorded: nil, running: false, dataChanged: [year, week], now: now), week)
+        XCTAssertEqual(AppScanner.lastUsed(recorded: week, running: false, dataChanged: [year], now: now), week)
+        XCTAssertEqual(AppScanner.lastUsed(recorded: year, running: true, dataChanged: [], now: now), now)
+        XCTAssertNil(AppScanner.lastUsed(recorded: nil, running: false, dataChanged: [], now: now))
+    }
+
+    func testVendorFolderFindsOnlyTheExactProduct() throws {
+        let chrome = try file("support/Google/Chrome/data").deletingLastPathComponent()
+        _ = try file("support/Google/Other/data")
+        let root = directory.appendingPathComponent("support")
+        XCTAssertEqual(AppScanner.vendorFolder(in: root, bundleID: "com.google.Chrome")?.standardizedFileURL.path, chrome.standardizedFileURL.path)
+        XCTAssertNil(AppScanner.vendorFolder(in: root, bundleID: "com.google.Earth"))
+        XCTAssertNil(AppScanner.vendorFolder(in: root, bundleID: "google.Chrome"))
+        XCTAssertNil(AppScanner.vendorFolder(in: root, bundleID: nil))
+    }
+
     /// Removing one hard link changes the shared change time, which is not an edit.
     func testFolderWithHardLinksIsStillErased() throws {
         let first = try file("source/linked/a")

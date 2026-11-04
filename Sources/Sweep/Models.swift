@@ -92,7 +92,8 @@ struct AppEntry: Identifiable, Hashable {
     var totalSize: Int64 { size + leftoverSize }
 
     var lastUsedText: String {
-        guard let lastUsed else { return "Never opened" }
+        // Unknown, not never: macOS keeps no reliable record of a first open.
+        guard let lastUsed else { return "Last use unknown" }
         let days = Calendar.current.dateComponents([.day], from: lastUsed, to: Date()).day ?? 0
         switch days {
         case ..<1:   return "Opened today"
@@ -108,7 +109,7 @@ struct AppEntry: Identifiable, Hashable {
     }
 
     var isStale: Bool {
-        guard let lastUsed else { return true }
+        guard let lastUsed else { return false }
         return Date().timeIntervalSince(lastUsed) > 60 * 60 * 24 * 180
     }
 }
