@@ -18,6 +18,23 @@ final class SafetyRegressionTests: XCTestCase {
         if let directory { try FileManager.default.removeItem(at: directory) }
     }
 
+    func testWorkingBackgroundJobIsNeverALeftover() throws {
+        func job(_ name: String, _ arguments: [String]) throws -> URL {
+            let url = directory.appendingPathComponent(name + ".plist")
+            try PropertyListSerialization.data(fromPropertyList: ["Label": name, "ProgramArguments": arguments], format: .xml, options: 0).write(to: url)
+            return url
+        }
+        let working = try job("com.santi.psdigest", ["/usr/bin/caffeinate", "-i", "/nowhere/python"])
+        let broken = try job("com.gone.helper", ["/nowhere/helper"])
+        let unreadable = directory.appendingPathComponent("com.odd.job.plist")
+        try Data("not a plist".utf8).write(to: unreadable)
+
+        XCTAssertTrue(OrphanScanner.isWorkingJob(working, in: "Library/LaunchAgents"))
+        XCTAssertTrue(OrphanScanner.isWorkingJob(unreadable, in: "Library/LaunchAgents"), "unsure means keep")
+        XCTAssertFalse(OrphanScanner.isWorkingJob(broken, in: "Library/LaunchAgents"))
+        XCTAssertFalse(OrphanScanner.isWorkingJob(working, in: "Library/Preferences"))
+    }
+
     private func run(_ request: CleanupWorker.Request) -> CleanupWorker.Result {
         var request = request
         request.trashHome = directory

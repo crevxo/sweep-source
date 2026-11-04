@@ -169,6 +169,7 @@ enum OrphanScanner {
 
                 guard looksLikeBundleIdentifier(name), !isSystemIdentifier(name) else { continue }
                 guard !isClaimedByInstalledApp(name, installed: installed) else { continue }
+                guard !isWorkingJob(child, in: location.path) else { continue }
                 guard let modified = FileUtils.lastModified(child), modified < cutoff else { continue }
 
                 let size = FileUtils.size(of: child, deadline: Date().addingTimeInterval(3))
@@ -184,6 +185,13 @@ enum OrphanScanner {
             }
         }
         return found
+    }
+
+    /// A background job that can still run is not a leftover, even with no app behind it:
+    /// scheduled scripts have no app, and an old file just means the schedule hasn't changed.
+    /// Removing one on purpose stays possible under Background Items.
+    static func isWorkingJob(_ url: URL, in folder: String) -> Bool {
+        folder == "Library/LaunchAgents" && !PerformanceScanner.targetIsMissing(url)
     }
 
     /// Only reverse-DNS names are considered. A folder called "Steam" could belong to anything;

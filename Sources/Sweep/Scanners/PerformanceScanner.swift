@@ -146,7 +146,7 @@ enum PerformanceScanner {
     }
 
     /// True when the agent launches something that is not on disk any more.
-    private static func targetIsMissing(_ plist: URL) -> Bool {
+    static func targetIsMissing(_ plist: URL) -> Bool {
         guard let data = try? Data(contentsOf: plist),
               let parsed = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
         else { return false }
