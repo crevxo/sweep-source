@@ -12,6 +12,7 @@ enum JunkSource {
     case partialDownloads(URL)
     /// Disk images and packages anywhere in your files, not just the top of Downloads.
     case installers
+    case oldProjects
 }
 
 struct JunkRule {
@@ -134,6 +135,13 @@ enum JunkScanner {
                     .single(h.appending(path: "Library/pnpm/store"))
                 ],
                 onByDefault: true
+            ),
+            JunkRule(
+                name: "Old Project Files",
+                icon: "chevron.left.forwardslash.chevron.right",
+                note: nil,
+                sources: [.oldProjects],
+                onByDefault: false
             ),
             JunkRule(
                 name: "Browser Caches",
@@ -309,6 +317,9 @@ enum JunkScanner {
                             selected: rule.onByDefault
                         ))
                     }
+
+                case .oldProjects:
+                    items += OldProjectFiles.scan(home: h, deadline: deadline)
 
                 case .olderThan(let dir, let days, let minSize):
                     guard FileUtils.exists(dir) else { continue }
