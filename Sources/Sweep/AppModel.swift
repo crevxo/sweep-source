@@ -15,6 +15,7 @@ final class AppModel {
     }
 
     let activity = ActivityStore()
+    let healthHistory = HealthHistory()
     let memory = MemoryMonitor()
     let stats = SystemStats()
     let permissions = Permissions()
@@ -91,6 +92,7 @@ final class AppModel {
         // Health depends on live CPU and memory, so a light sample runs for the whole session
         // rather than only while a particular view happens to be on screen.
         stats.onSample = { [weak self] in self?.refreshHealth() }
+        Task { await healthHistory.load() }
         updater.canInstall = { [weak self] in
             guard let self else { return false }
             return !self.isCleaning && !self.isEmptyingTrash && self.restoringEntry == nil && self.scanningSection == nil && !self.activity.isLoading
@@ -274,10 +276,9 @@ final class AppModel {
             memory.considerPressureWarning()
         }
 
-        // Hidden, the only job is keeping the one-minute history unbroken. Rebuilding the
-        // report and republishing it would invalidate every observing view — which stay
-        // alive with their windows closed — and re-run their layout every few seconds for
-        // nothing on screen. The assessment is only republished when its verdict changes.
+        let date = Date()
+        // Hidden, keep the one-minute readings unbroken and save one score an hour without
+        // publishing a report. The assessment is only republished when its verdict changes.
         guard stats.isForeground else {
             let quiet = HealthAssessment(sustainedCPU: assessment.sustainedCPU,
                                          memoryStrained: assessment.memoryStrained,
@@ -286,6 +287,17 @@ final class AppModel {
                                          memoryStrained: healthAssessment.memoryStrained,
                                          cpuAverage: 0, warmingUp: healthAssessment.warmingUp)
             if quiet != shown { healthAssessment = assessment }
+            if healthHistory.needsRecord(at: date) {
+                let report = HealthMonitor.report(
+                    freeSpace: freeSpace, totalSpace: totalSpace,
+                    memoryPressure: stats.liveMemory, cpuLoad: stats.liveCPU,
+                    assessment: assessment,
+                    backgroundItems: state(.performance) == .done
+                        ? performanceGroups.reduce(0) { $0 + $1.items.count } : nil,
+                    refreshSmart: false
+                )
+                Task { await healthHistory.record(score: report.score, at: date) }
+            }
             return
         }
 
@@ -308,6 +320,11 @@ final class AppModel {
                 ? performanceGroups.reduce(0) { $0 + $1.items.count }
                 : nil
         )
+        if healthHistory.needsRecord(at: date) {
+            let score = health.score
+            Task { await healthHistory.record(score: score, at: date) }
+        }
+        healthHistory.publish()
     }
 
     var freeSpace: Int64 = FileUtils.freeSpace()

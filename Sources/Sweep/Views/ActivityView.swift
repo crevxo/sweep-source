@@ -152,6 +152,11 @@ private struct MacHealthCard: View {
                     Spacer()
                 }
 
+                if HealthHistory.canGraph(model.healthHistory.points) {
+                    HealthHistoryGraph(points: model.healthHistory.points,
+                                       cleanDates: model.activity.records.map(\.date), color: color)
+                }
+
                 Divider().overlay(.white.opacity(0.10))
 
                 VStack(spacing: explaining ? 13 : 9) {
@@ -168,6 +173,49 @@ private struct MacHealthCard: View {
         }
         .task {
             model.refreshDiskNumbers()
+        }
+    }
+}
+
+private struct HealthHistoryGraph: View {
+    let points: [HealthHistory.Point]
+    let cleanDates: [Date]
+    let color: Color
+
+    var body: some View {
+        if let first = points.first, let last = points.last {
+            VStack(spacing: 4) {
+                Canvas { context, size in
+                    let span = last.date.timeIntervalSince(first.date)
+                    func position(date: Date, score: Double) -> CGPoint {
+                        CGPoint(x: 3 + date.timeIntervalSince(first.date) / span * max(0, size.width - 6),
+                                y: 3 + (1 - score / 100) * max(0, size.height - 6))
+                    }
+                    var line = Path()
+                    for point in points {
+                        let location = position(date: point.date, score: Double(point.score))
+                        if point == first { line.move(to: location) }
+                        else { line.addLine(to: location) }
+                    }
+                    context.stroke(line, with: .color(color), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                    for marker in HealthHistory.cleanMarkers(points, dates: cleanDates, calendar: .current) {
+                        let location = position(date: marker.date, score: marker.score)
+                        context.fill(Path(ellipseIn: CGRect(x: location.x - 2.5, y: location.y - 2.5, width: 5, height: 5)),
+                                     with: .color(color))
+                    }
+                }
+                .frame(height: 38)
+                .accessibilityLabel("Health history")
+
+                HStack {
+                    Text(first.date, format: .dateTime.month(.abbreviated).day())
+                    Spacer()
+                    Text(last.date, format: .dateTime.month(.abbreviated).day())
+                }
+                .font(.system(size: 9.5))
+                .foregroundStyle(.white.opacity(0.45))
+            }
+            .frame(height: 56)
         }
     }
 }

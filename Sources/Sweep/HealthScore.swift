@@ -71,7 +71,8 @@ enum HealthMonitor {
     @MainActor
     static func report(freeSpace: Int64, totalSpace: Int64,
                        memoryPressure: Double, cpuLoad: Double,
-                       assessment: HealthAssessment = HealthAssessment(), backgroundItems: Int?) -> HealthReport {
+                       assessment: HealthAssessment = HealthAssessment(), backgroundItems: Int?,
+                       refreshSmart: Bool = true) -> HealthReport {
         var factors: [HealthFactor] = []
         let gb: Double = 1_073_741_824
         let ram = Double(ProcessInfo.processInfo.physicalMemory)
@@ -161,7 +162,8 @@ enum HealthMonitor {
             fix: "Restart when it suits you. It has been \(Int(days.rounded())) days, and a restart clears leaked memory and swap."
         ))
 
-        let smart = smartStatus()
+        // Hourly hidden history uses the cached reading without launching diskutil.
+        let smart = refreshSmart ? smartStatus() : (cachedSmart ?? (ok: true, label: "Checking…"))
         factors.append(HealthFactor(
             name: "Drive Health",
             explanation: "The drive's own SMART self-check. Verified means it has not reported internal faults. It is an early warning, not a guarantee: a drive can report Verified right up until it fails.",
