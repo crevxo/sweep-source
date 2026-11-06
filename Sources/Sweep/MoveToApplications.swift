@@ -12,7 +12,8 @@ enum MoveToApplications {
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.messageText = "Move Sweep to your Applications folder?"
-        alert.informativeText = "It is running from \(current.deletingLastPathComponent().lastPathComponent). "
+        let place = current.path.hasPrefix("/Volumes/") ? "the installer" : current.deletingLastPathComponent().lastPathComponent
+        alert.informativeText = "It is running from \(place). "
             + (FileManager.default.fileExists(atPath: destination.path)
                ? "The copy already in Applications goes to the Trash."
                : "Sweep will reopen from Applications.")
