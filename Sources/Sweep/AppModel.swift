@@ -34,7 +34,8 @@ final class AppModel {
     /// go through CacheDelete, and exist only to be looked at, so they run only while one of
     /// Sweep's windows is genuinely visible. CPU and memory keep ticking slowly regardless,
     /// because health scoring judges them over an unbroken minute. Low-storage alerts also
-    /// read free space at most once every ten minutes while hidden.
+    /// read free space at most once every ten minutes while hidden, and the hourly health
+    /// score reads it once just before saving.
     ///
     /// "Visible" is read from the windows themselves rather than counted from view
     /// appear/disappear calls: a window that exists but is hidden, minimized, fully covered,
@@ -294,16 +295,21 @@ final class AppModel {
                                          memoryStrained: healthAssessment.memoryStrained,
                                          cpuAverage: 0, warmingUp: healthAssessment.warmingUp)
             if quiet != shown { healthAssessment = assessment }
-            if totalSpace > 0, healthHistory.needsRecord(at: date) {
-                let report = HealthMonitor.report(
-                    freeSpace: freeSpace, totalSpace: totalSpace,
-                    memoryPressure: stats.liveMemory, cpuLoad: stats.liveCPU,
-                    assessment: assessment,
-                    backgroundItems: state(.performance) == .done
-                        ? performanceGroups.reduce(0) { $0 + $1.items.count } : nil,
-                    refreshSmart: false
-                )
-                Task { await healthHistory.record(score: report.score, at: date) }
+            if !readingFreeSpace, healthHistory.needsRecord(at: date) {
+                // The alert's read can be ten minutes old, and with the alert off there is none,
+                // so the saved score waits for a read of its own.
+                refreshFreeSpace(force: true) { [weak self] in
+                    guard let self, self.totalSpace > 0 else { return }
+                    let report = HealthMonitor.report(
+                        freeSpace: self.freeSpace, totalSpace: self.totalSpace,
+                        memoryPressure: self.stats.liveMemory, cpuLoad: self.stats.liveCPU,
+                        assessment: assessment,
+                        backgroundItems: self.state(.performance) == .done
+                            ? self.performanceGroups.reduce(0) { $0 + $1.items.count } : nil,
+                        refreshSmart: false
+                    )
+                    Task { await self.healthHistory.record(score: report.score, at: date) }
+                }
             }
             return
         }
@@ -349,9 +355,9 @@ final class AppModel {
             || spaceLoading != nil || systemJunkStatus == .working || updater.isInstalling
     }
 
-    private func refreshFreeSpace() {
+    private func refreshFreeSpace(force: Bool = false, then done: (() -> Void)? = nil) {
         let now = ProcessInfo.processInfo.systemUptime
-        guard LowStorageAlert.shouldRead(isForeground: stats.isForeground,
+        guard force ? !readingFreeSpace : LowStorageAlert.shouldRead(isForeground: stats.isForeground,
             enabled: lowStorageLimitGB != 0, isReading: readingFreeSpace,
             lastRead: lastFreeSpaceRead, now: now) else { return }
         lastFreeSpaceRead = now
@@ -371,6 +377,7 @@ final class AppModel {
             if let total = reading.total, totalSpace != Int64(total) { totalSpace = Int64(total) }
             guard let free = reading.free, free >= 0 else { return }
             if freeSpace != free { freeSpace = free }
+            done?()
             let date = Date()
             let decision = LowStorageAlert.decision(freeSpace: free, limitGB: lowStorageLimitGB,
                 recovered: storageRecovered, lastAlert: lastStorageAlert, now: date,
