@@ -45,23 +45,29 @@ struct ContentView: View {
 struct BackgroundGradient: View {
     let section: Section
 
+    /// Color.mix needs macOS 15 and Sweep still runs on 14.
+    private var edge: Color {
+        let middle = NSColor(section.gradient[1])
+        return Color(nsColor: middle.blended(withFraction: 0.22, of: NSColor(section.gradient[0])) ?? middle)
+    }
+
     var body: some View {
         ZStack {
             LinearGradient(
-                colors: section.gradient,
+                colors: [edge, section.gradient[1], edge],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
 
             // A soft bloom behind the hero art, the way the good Mac apps do it.
             RadialGradient(
-                colors: [section.accent.opacity(0.38), .clear],
-                center: .init(x: 0.42, y: 0.45),
+                colors: [section.accent.opacity(0.14), .clear],
+                center: .center,
                 startRadius: 10,
-                endRadius: 520
+                endRadius: 900
             )
             .blendMode(.plusLighter)
         }
-        .overlay(Color.black.opacity(0.12))
+        .overlay(Color.black.opacity(0.08))
     }
 }

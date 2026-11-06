@@ -58,8 +58,7 @@ struct MenuBarView: View {
             .padding(14)
             .frame(width: 350, height: min(Self.panelHeight, maxPanelHeight), alignment: .top)
             .background {
-                LinearGradient(colors: Section.activity.gradient,
-                               startPoint: .topLeading, endPoint: .bottomTrailing)
+                BackgroundGradient(section: .activity)
                     .ignoresSafeArea()
             }
             // The panel's own corners come from the host window, not from anything SwiftUI
