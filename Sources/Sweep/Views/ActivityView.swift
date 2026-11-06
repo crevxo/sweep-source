@@ -5,33 +5,33 @@ struct ActivityView: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 14) {
+            VStack(spacing: 16) {
                 header
 
-                // Two columns that each stack their cards at natural height, rather than rows
-                // that stretch every card to match its neighbour. Stretching is what left
-                // Memory Watch and Time Saved with large empty areas under content that had
-                // already ended. The cards are split so the columns come out close in height:
-                // the tall health card with Memory Watch, the three shorter ones opposite.
-                HStack(alignment: .top, spacing: 14) {
-                    VStack(spacing: 14) {
-                        MacHealthCard().fixedSize(horizontal: false, vertical: true)
-                        MemoryCard().fixedSize(horizontal: false, vertical: true)
+                RecommendationsCard()
+
+                HStack(alignment: .top, spacing: 16) {
+                    VStack(spacing: 16) {
+                        MacHealthCard()
+                            .frame(maxHeight: .infinity, alignment: .top)
                     }
-                    .frame(maxWidth: .infinity)
-                    VStack(spacing: 14) {
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+
+                    VStack(spacing: 16) {
                         StorageClearedCard().fixedSize(horizontal: false, vertical: true)
                         TimeSavedCard().fixedSize(horizontal: false, vertical: true)
-                        RecentActivityCard().fixedSize(horizontal: false, vertical: true)
+                        MemoryCard()
+                            .frame(maxHeight: .infinity, alignment: .top)
                     }
-                    .frame(maxWidth: .infinity)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 }
+                .fixedSize(horizontal: false, vertical: true)
+
+                RecentActivityCard()
 
                 StorageOverviewView()
 
-                RemovalCard()
-
-                RecommendationsCard()
+                SettingsCard()
             }
             .padding(.horizontal, 30)
             .padding(.bottom, 26)
@@ -47,8 +47,9 @@ struct ActivityView: View {
             Spacer()
             if let first = model.activity.firstDate {
                 Text("Since \(first.formatted(date: .abbreviated, time: .omitted))")
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(.white.opacity(0.55))
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.72))
+                    .monospacedDigit()
             }
         }
         .padding(.bottom, 4)
@@ -68,13 +69,13 @@ private struct Card<Content: View>: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 9) {
                 Image(systemName: icon)
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(model.section.accent)
                 Text(title)
-                    .font(.system(size: 13.5, weight: .semibold))
+                    .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.9))
                 if let accessory {
                     Spacer(minLength: 8)
@@ -83,7 +84,8 @@ private struct Card<Content: View>: View {
             }
             content
         }
-        .padding(18)
+        .monospacedDigit()
+        .padding(20)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .glassCard(15)
     }
@@ -117,13 +119,13 @@ private struct MacHealthCard: View {
                 } label: {
                     Image(systemName: explaining ? "info.circle.fill" : "info.circle")
                         .font(.system(size: 13))
-                        .foregroundStyle(.white.opacity(explaining ? 0.95 : 0.5))
+                        .foregroundStyle(.white.opacity(explaining ? 0.95 : 0.72))
                 }
                 .buttonStyle(.plain)
                 .help(explaining ? "Hide what each reading means" : "What does each reading mean?")
             )
         ) {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .center, spacing: 16) {
                     // The dial carries the number; the word carries the meaning.
                     ZStack {
@@ -147,7 +149,7 @@ private struct MacHealthCard: View {
                             .foregroundStyle(color)
                         Text(model.machineName)
                             .font(.system(size: 12))
-                            .foregroundStyle(.white.opacity(0.55))
+                            .foregroundStyle(.white.opacity(0.72))
                     }
                     Spacer()
                 }
@@ -159,7 +161,7 @@ private struct MacHealthCard: View {
 
                 Divider().overlay(.white.opacity(0.10))
 
-                VStack(spacing: explaining ? 13 : 9) {
+                VStack(spacing: 12) {
                     ForEach(model.health.factors) { factor in
                         HealthFactorRow(factor: factor, explaining: explaining)
                     }
@@ -212,8 +214,8 @@ private struct HealthHistoryGraph: View {
                     Spacer()
                     Text(last.date, format: .dateTime.month(.abbreviated).day())
                 }
-                .font(.system(size: 9.5))
-                .foregroundStyle(.white.opacity(0.45))
+                .font(.system(size: 12))
+                .foregroundStyle(.white.opacity(0.72))
             }
             .frame(height: 56)
         }
@@ -226,21 +228,21 @@ private struct HealthAdvice: View {
     let improvements: [HealthFactor]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 7) {
                 Image(systemName: "lightbulb.fill")
-                    .font(.system(size: 11))
+                    .font(.system(size: 12))
                     .foregroundStyle(Color(hex: 0xFFC24B))
                 Text(improvements.isEmpty ? "Nothing to do" : "How to improve")
-                    .font(.system(size: 11.5, weight: .semibold))
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.9))
                 Spacer(minLength: 0)
             }
 
             if improvements.isEmpty {
                 Text("Every reading is where it should be. Check back after a few days of use.")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.white.opacity(0.68))
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.72))
                     .fixedSize(horizontal: false, vertical: true)
             } else {
                 ForEach(improvements) { factor in
@@ -248,13 +250,13 @@ private struct HealthAdvice: View {
                         // Ties the step back to the row above it, so it is obvious which
                         // reading each suggestion is about.
                         Image(systemName: factor.icon)
-                            .font(.system(size: 10))
-                            .foregroundStyle(.white.opacity(0.45))
+                            .font(.system(size: 12))
+                            .foregroundStyle(.white.opacity(0.72))
                             .frame(width: 14)
                             .padding(.top, 1.5)
 
                         Text(factor.fix)
-                            .font(.system(size: 11.5))
+                            .font(.system(size: 12))
                             .foregroundStyle(.white.opacity(0.72))
                             .fixedSize(horizontal: false, vertical: true)
 
@@ -285,19 +287,19 @@ private struct HealthFactorRow: View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 10) {
                 Image(systemName: factor.icon)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.white.opacity(0.6))
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.72))
                     .frame(width: 18)
 
                 Text(factor.name)
-                    .font(.system(size: 12.5))
+                    .font(.system(size: 13))
                     .foregroundStyle(.white.opacity(0.85))
 
                 Spacer(minLength: 8)
 
                 Text(factor.reading)
                     .font(.system(size: 12))
-                    .foregroundStyle(.white.opacity(0.6))
+                    .foregroundStyle(.white.opacity(0.72))
                     .lineLimit(1)
 
                 // A short bar reads faster than a second number.
@@ -310,8 +312,8 @@ private struct HealthFactorRow: View {
 
             if explaining, !factor.explanation.isEmpty {
                 Text(factor.explanation)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.white.opacity(0.58))
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.72))
                     .fixedSize(horizontal: false, vertical: true)
                     // Lines up under the label rather than the icon, so the block reads as
                     // belonging to the row above it.
@@ -332,7 +334,7 @@ private struct StorageClearedCard: View {
             let breakdown = model.activity.byKind()
             let total = model.activity.lifetimeBytes
 
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 12) {
                 Text(total > 0 ? formatBytes(total) : "Nothing yet")
                     .font(.system(size: 34, weight: .bold))
                     .foregroundStyle(.white)
@@ -342,7 +344,7 @@ private struct StorageClearedCard: View {
                          ? "\(formatBytes(model.activity.thisMonthBytes)) this month"
                          : "Nothing cleared yet this month")
                         .font(.system(size: 12))
-                        .foregroundStyle(.white.opacity(0.6))
+                        .foregroundStyle(.white.opacity(0.72))
                 }
 
                 if total > 0 {
@@ -358,18 +360,18 @@ private struct StorageClearedCard: View {
                     }
                     .frame(height: 8)
 
-                    VStack(spacing: 7) {
+                    VStack(spacing: 12) {
                         ForEach(Array(breakdown.enumerated()), id: \.offset) { index, entry in
                             HStack(spacing: 8) {
                                 Circle()
                                     .fill(palette[index % palette.count])
                                     .frame(width: 7, height: 7)
                                 Text(entry.kind)
-                                    .font(.system(size: 12.5))
+                                    .font(.system(size: 13))
                                     .foregroundStyle(.white.opacity(0.8))
                                 Spacer()
                                 Text(formatBytes(entry.bytes))
-                                    .font(.system(size: 12.5, weight: .medium))
+                                    .font(.system(size: 13, weight: .medium))
                                     .foregroundStyle(.white)
                                     .monospacedDigit()
                             }
@@ -378,7 +380,7 @@ private struct StorageClearedCard: View {
                 } else {
                     Text("Run a scan and clean something. It will show up here.")
                         .font(.system(size: 12))
-                        .foregroundStyle(.white.opacity(0.5))
+                        .foregroundStyle(.white.opacity(0.72))
                     Spacer(minLength: 0)
                 }
             }
@@ -391,19 +393,18 @@ private struct MemoryCard: View {
 
     var body: some View {
         Card(title: "Memory Watch", icon: "memorychip.fill") {
-            @Bindable var memory = model.memory
             let used = model.stats.memoryUsed
             let total = model.stats.memoryTotal
             let fraction = total > 0 ? Double(used) / Double(total) : 0
 
-            VStack(alignment: .leading, spacing: 13) {
+            VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(formatBytes(used))
                         .font(.system(size: 26, weight: .bold))
                         .foregroundStyle(.white)
                     Text("of \(formatBytes(total)) in use")
                         .font(.system(size: 12))
-                        .foregroundStyle(.white.opacity(0.6))
+                        .foregroundStyle(.white.opacity(0.72))
                 }
 
                 GeometryReader { geo in
@@ -425,110 +426,32 @@ private struct MemoryCard: View {
                         }
                         VStack(alignment: .leading, spacing: 2) {
                             Text(hog.name)
-                                .font(.system(size: 12.5))
+                                .font(.system(size: 13))
                                 .foregroundStyle(.white.opacity(0.85))
                                 .lineLimit(1)
                             if let growth = hog.growth {
                                 Text(growth.detail)
-                                    .font(.system(size: 11.5))
-                                    .foregroundStyle(.white.opacity(0.6))
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.white.opacity(0.72))
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                         }
                         Spacer()
                         Text(formatBytes(hog.bytes))
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.7))
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.72))
                             .monospacedDigit()
                         Button {
                             model.memory.quit(hog)
                         } label: {
                             Text("Quit")
-                                .font(.system(size: 11, weight: .semibold))
+                                .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 3)
                                 .background(Capsule().fill(.white.opacity(0.16)))
                         }
                         .buttonStyle(.plain)
-                    }
-                }
-
-                Divider().overlay(.white.opacity(0.10))
-
-                Toggle(isOn: $memory.suggestsWhenLow) {
-                    Text("When memory runs short, suggest quitting an app I'm not using")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(.white.opacity(0.85))
-                }
-                .toggleStyle(.switch)
-                .tint(model.section.accent)
-
-                Toggle(isOn: $memory.suggestsBrowsers) {
-                    Text("Include browsers")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(.white.opacity(0.85))
-                }
-                .toggleStyle(.switch)
-                .tint(model.section.accent)
-                .padding(.leading, 18)
-                .disabled(!model.memory.suggestsWhenLow)
-                .opacity(model.memory.suggestsWhenLow ? 1 : 0.4)
-
-                Toggle(isOn: $memory.enabled) {
-                    Text("Warn me when an app passes")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(.white.opacity(0.85))
-                }
-                .toggleStyle(.switch)
-                .tint(model.section.accent)
-
-                Picker("", selection: $memory.thresholdGB) {
-                    ForEach([2, 3, 4, 6, 8, 12], id: \.self) { gb in
-                        Text("\(gb) GB").tag(gb)
-                    }
-                }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .disabled(!model.memory.enabled)
-                .opacity(model.memory.enabled ? 1 : 0.4)
-
-                // Anything muted from a warning is listed here, so "always ignore" is never a
-                // decision the user cannot find again and undo.
-                let ignored = model.memory.ignoredApps
-                if !ignored.isEmpty {
-                    Divider().overlay(.white.opacity(0.10))
-
-                    Text("IGNORED")
-                        .font(.system(size: 9.5, weight: .bold))
-                        .tracking(1)
-                        .foregroundStyle(.white.opacity(0.4))
-
-                    ForEach(ignored, id: \.name) { entry in
-                        HStack(spacing: 8) {
-                            Image(systemName: "bell.slash.fill")
-                                .font(.system(size: 10))
-                                .foregroundStyle(.white.opacity(0.45))
-                            Text(entry.name)
-                                .font(.system(size: 12.5))
-                                .foregroundStyle(.white.opacity(0.8))
-                                .lineLimit(1)
-                            Text(model.memory.snoozeDescription(entry.until))
-                                .font(.system(size: 11))
-                                .foregroundStyle(.white.opacity(0.45))
-                                .lineLimit(1)
-                            Spacer(minLength: 4)
-                            Button {
-                                model.memory.clearSnooze(entry.name)
-                            } label: {
-                                Text("Unignore")
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 9).padding(.vertical, 3)
-                                    .background(Capsule().fill(.white.opacity(0.16)))
-                            }
-                            .buttonStyle(.plain)
-                        }
                     }
                 }
             }
@@ -543,7 +466,7 @@ private struct TimeSavedCard: View {
         Card(title: "Total Time Saved", icon: "clock.fill") {
             let saved = model.activity.timeSaved
 
-            VStack(alignment: .leading, spacing: 11) {
+            VStack(alignment: .leading, spacing: 12) {
                 Text(saved > 0 ? ActivityStore.formatDuration(saved) : "None yet")
                     .font(.system(size: 34, weight: .bold))
                     .foregroundStyle(.white)
@@ -552,7 +475,7 @@ private struct TimeSavedCard: View {
                      ? "Compared with hunting down and checking every one of these files by hand."
                      : "Clean something and this starts counting.")
                     .font(.system(size: 12))
-                    .foregroundStyle(.white.opacity(0.6))
+                    .foregroundStyle(.white.opacity(0.72))
                     .fixedSize(horizontal: false, vertical: true)
 
                 if model.activity.lifetimeBytes > 0 {
@@ -576,13 +499,13 @@ private struct MonthComparison: View {
 
         HStack(spacing: 9) {
             Image(systemName: up ? "arrow.up.right" : "arrow.down.right")
-                .font(.system(size: 11, weight: .bold))
+                .font(.system(size: 12, weight: .bold))
                 .foregroundStyle(up ? Color(hex: 0x39D96B) : Color(hex: 0xFFC24B))
 
             if before == 0 && now == 0 {
                 Text("Nothing cleaned this month or last.")
                     .font(.system(size: 12))
-                    .foregroundStyle(.white.opacity(0.6))
+                    .foregroundStyle(.white.opacity(0.72))
             } else if before == 0 {
                 Text("\(formatBytes(now)) this month, your first cleanup.")
                     .font(.system(size: 12))
@@ -603,71 +526,147 @@ private struct RecommendationsCard: View {
     var body: some View {
         let items = Recommendations.current(for: model)
 
-        Card(title: "Recommendations", icon: "lightbulb.fill") {
-            if items.isEmpty {
-                HStack(spacing: 9) {
-                    Image(systemName: "checkmark.seal.fill")
-                        .foregroundStyle(Color(hex: 0x39D96B))
-                    Text("Nothing needs your attention right now.")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(.white.opacity(0.7))
-                }
-            }
+        if !items.isEmpty {
+            Card(title: "Recommendations", icon: "lightbulb.fill") {
+                VStack(spacing: 12) {
+                    ForEach(items) { item in
+                        HStack(spacing: 12) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .fill(item.tint.opacity(0.22))
+                                    .frame(width: 34, height: 34)
+                                Image(systemName: item.icon)
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(item.tint)
+                            }
 
-            VStack(spacing: 9) {
-                ForEach(items) { item in
-                    HStack(spacing: 12) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .fill(item.tint.opacity(0.22))
-                                .frame(width: 34, height: 34)
-                            Image(systemName: item.icon)
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(item.tint)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.title)
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                Text(item.detail)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.white.opacity(0.72))
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+
+                            Spacer(minLength: 10)
+
+                            Button {
+                                item.action(model)
+                            } label: {
+                                Text(item.actionLabel)
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 14).padding(.vertical, 7)
+                                    .background(Capsule().fill(item.tint.opacity(0.85)))
+                            }
+                            .buttonStyle(.plain)
                         }
-
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(item.title)
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(.white)
-                            Text(item.detail)
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(.white.opacity(0.6))
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-
-                        Spacer(minLength: 10)
-
-                        Button {
-                            item.action(model)
-                        } label: {
-                            Text(item.actionLabel)
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 14).padding(.vertical, 7)
-                                .background(Capsule().fill(item.tint.opacity(0.85)))
-                        }
-                        .buttonStyle(.plain)
+                        .padding(11)
+                        .background(.white.opacity(0.05))
+                        .glassCard(11)
                     }
-                    .padding(11)
-                    .background(.white.opacity(0.05))
-                    .glassCard(11)
                 }
             }
         }
     }
 }
 
-/// The one setting that changes how destructive every other feature is, so it says plainly
-/// what it costs rather than sitting as a bare switch.
-private struct RemovalCard: View {
+/// All memory and cleaning controls share one place below the activity readings.
+private struct SettingsCard: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
         @Bindable var model = model
+        @Bindable var memory = model.memory
 
-        Card(title: "Preferences", icon: "slider.horizontal.3") {
+        Card(title: "Settings", icon: "slider.horizontal.3") {
             VStack(alignment: .leading, spacing: 12) {
+                settingsSection("Memory")
+
+                Toggle(isOn: $memory.suggestsWhenLow) {
+                    Text("When memory runs short, suggest quitting an app I'm not using")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.white.opacity(0.85))
+                }
+                .frame(minHeight: 32)
+                .toggleStyle(TrailingSwitch())
+                .tint(model.section.accent)
+
+                Toggle(isOn: $memory.suggestsBrowsers) {
+                    Text("Include browsers")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.white.opacity(0.85))
+                }
+                .frame(minHeight: 32)
+                .toggleStyle(TrailingSwitch())
+                .tint(model.section.accent)
+                .disabled(!model.memory.suggestsWhenLow)
+
+                Toggle(isOn: $memory.enabled) {
+                    HStack(spacing: 12) {
+                        Text("Warn me when an app passes")
+                            .font(.system(size: 13))
+                            .foregroundStyle(.white.opacity(0.85))
+                        Spacer(minLength: 12)
+                        Picker("Warn me when an app passes", selection: $memory.thresholdGB) {
+                            ForEach([2, 3, 4, 6, 8, 12], id: \.self) { gb in
+                                Text("\(gb) GB").tag(gb)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .frame(width: 330)
+                        .disabled(!model.memory.enabled)
+                    }
+                }
+                .frame(minHeight: 32)
+                .toggleStyle(TrailingSwitch())
+                .tint(model.section.accent)
+
+                // Anything muted from a warning is listed here, so "always ignore" is never a
+                // decision the user cannot find again and undo.
+                let ignored = model.memory.ignoredApps
+                if !ignored.isEmpty {
+                    Divider().overlay(.white.opacity(0.10))
+
+                    Text("IGNORED")
+                        .font(.system(size: 12, weight: .bold))
+                        .tracking(1)
+                        .foregroundStyle(.white.opacity(0.72))
+
+                    ForEach(ignored, id: \.name) { entry in
+                        HStack(spacing: 8) {
+                            Image(systemName: "bell.slash.fill")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.white.opacity(0.72))
+                            Text(entry.name)
+                                .font(.system(size: 13))
+                                .foregroundStyle(.white.opacity(0.8))
+                                .lineLimit(1)
+                            Text(model.memory.snoozeDescription(entry.until))
+                                .font(.system(size: 12))
+                                .foregroundStyle(.white.opacity(0.72))
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            Button {
+                                model.memory.clearSnooze(entry.name)
+                            } label: {
+                                Text("Unignore")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 9).padding(.vertical, 3)
+                                    .background(Capsule().fill(.white.opacity(0.16)))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                Divider().overlay(.white.opacity(0.10))
+                settingsSection("Cleaning")
+
                 Toggle(isOn: Binding(
                     get: { Sound.enabled },
                     set: { Sound.enabled = $0 }
@@ -676,15 +675,17 @@ private struct RemovalCard: View {
                         .font(.system(size: 13))
                         .foregroundStyle(.white.opacity(0.9))
                 }
-                .toggleStyle(.switch)
+                .frame(minHeight: 32)
+                .toggleStyle(TrailingSwitch())
                 .tint(model.section.accent)
 
                 Divider().overlay(.white.opacity(0.10))
 
-                VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 12) {
                     Text("Low-storage alert")
                         .font(.system(size: 13))
                         .foregroundStyle(.white.opacity(0.9))
+                    Spacer(minLength: 12)
                     Picker("Low-storage alert", selection: $model.lowStorageLimitGB) {
                         Text("Off").tag(0)
                         ForEach([10, 20, 40], id: \.self) { gb in
@@ -693,7 +694,9 @@ private struct RemovalCard: View {
                     }
                     .labelsHidden()
                     .pickerStyle(.segmented)
+                    .frame(width: 280)
                 }
+                .frame(minHeight: 32)
 
                 Divider().overlay(.white.opacity(0.10))
 
@@ -702,26 +705,46 @@ private struct RemovalCard: View {
                         .font(.system(size: 13))
                         .foregroundStyle(.white.opacity(0.9))
                 }
-                .toggleStyle(.switch)
+                .frame(minHeight: 32)
+                .toggleStyle(TrailingSwitch())
                 .tint(model.deletePermanently ? Color(hex: 0xFF6B6B) : model.section.accent)
 
                 if model.deletePermanently {
                     HStack(alignment: .top, spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.system(size: 11))
+                            .font(.system(size: 12))
                             .foregroundStyle(Color(hex: 0xFF6B6B))
                         Text("Nothing Sweep removes can be recovered. The Trash is the only safety net the app has, and this turns it off.")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.white.opacity(0.7))
+                            .font(.system(size: 12))
+                            .foregroundStyle(.white.opacity(0.72))
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 } else {
                     Text("Everything goes to the Trash, so you can put it back until you empty it. Emptying the Trash itself is always permanent.")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.white.opacity(0.55))
+                        .font(.system(size: 12))
+                        .foregroundStyle(.white.opacity(0.72))
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
+        }
+    }
+
+    private func settingsSection(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(.white.opacity(0.72))
+    }
+}
+
+/// Label on the left, switch on the right, so every settings row lines up.
+private struct TrailingSwitch: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 12) {
+            configuration.label
+            Spacer(minLength: 12)
+            Toggle("", isOn: configuration.$isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
         }
     }
 }
@@ -732,46 +755,66 @@ private struct RecentActivityCard: View {
 
     var body: some View {
         Card(title: "Recent Cleans", icon: "clock.arrow.circlepath", accessory: AnyView(
-            Button("View History") { showingHistory = true }.buttonStyle(.plain).foregroundStyle(model.section.accent)
+            Button("View History") { showingHistory = true }
+                .font(.system(size: 13))
+                .buttonStyle(.plain)
+                .foregroundStyle(model.section.accent)
         )) {
             let records = Array(model.activity.records.prefix(8))
             Color.clear.frame(height: 0).sheet(isPresented: $showingHistory) { CleanupHistoryView() }
 
             if records.isEmpty {
                 Text("Nothing yet. Anything you clean will be listed here with the date and how much it saved.")
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(.white.opacity(0.55))
+                    .font(.system(size: 13))
+                    .foregroundStyle(.white.opacity(0.72))
                 Spacer(minLength: 0)
             }
 
-            VStack(spacing: 0) {
-                ForEach(records) { record in
-                    HStack(spacing: 12) {
-                        Text(record.kind)
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.9))
-                            .frame(width: 110, alignment: .leading)
+            if !records.isEmpty {
+                HStack(spacing: 12) {
+                    Text("What was cleaned")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Text("Items")
+                        .frame(width: 90, alignment: .trailing)
+                    Text("Date")
+                        .frame(width: 190, alignment: .trailing)
+                    Text("Freed")
+                        .frame(width: 110, alignment: .trailing)
+                }
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.72))
+                .lineLimit(1)
 
-                        Text("\(record.items) item\(record.items == 1 ? "" : "s")")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.white.opacity(0.5))
+                VStack(spacing: 0) {
+                    ForEach(records) { record in
+                        HStack(spacing: 12) {
+                            Text(record.kind)
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.9))
+                                .frame(maxWidth: .infinity, alignment: .leading)
 
-                        Spacer()
+                            Text("\(record.items) item\(record.items == 1 ? "" : "s")")
+                                .font(.system(size: 13))
+                                .foregroundStyle(.white.opacity(0.72))
+                                .frame(width: 90, alignment: .trailing)
 
-                        Text(record.date.formatted(date: .abbreviated, time: .shortened))
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.white.opacity(0.45))
+                            Text(record.date.formatted(date: .abbreviated, time: .shortened))
+                                .font(.system(size: 12))
+                                .foregroundStyle(.white.opacity(0.72))
+                                .frame(width: 190, alignment: .trailing)
 
-                        Text(record.reclaimedBytes.map { formatBytes($0) + " freed" } ?? "Legacy")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 82, alignment: .trailing)
-                            .monospacedDigit()
-                    }
-                    .padding(.vertical, 9)
+                            Text(record.reclaimedBytes.map { formatBytes($0) } ?? "Legacy")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 110, alignment: .trailing)
+                        }
+                        .lineLimit(1)
+                        .monospacedDigit()
+                        .padding(.vertical, 6)
 
-                    if record.id != records.last?.id {
-                        Divider().overlay(.white.opacity(0.07))
+                        if record.id != records.last?.id {
+                            Divider().overlay(.white.opacity(0.07))
+                        }
                     }
                 }
             }
