@@ -8,6 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Launched by hand, so show up properly: Dock icon, menus, focus.
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
+        MoveToApplications.offerIfNeeded()
 
         NotificationCenter.default.addObserver(
             forName: NSWindow.willCloseNotification,
