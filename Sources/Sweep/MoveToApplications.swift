@@ -6,7 +6,9 @@ import AppKit
 enum MoveToApplications {
     static func offerIfNeeded() {
         let current = originalLocation(of: Bundle.main.bundleURL)
-        guard needsMove(current.path) else { return }
+        // Asked once per place: someone who keeps Sweep there on purpose is not asked every launch.
+        let declinedKey = "sweep.moveDeclinedPath"
+        guard needsMove(current.path), UserDefaults.standard.string(forKey: declinedKey) != current.path else { return }
 
         let destination = URL(fileURLWithPath: "/Applications").appendingPathComponent(current.lastPathComponent)
         NSApp.activate(ignoringOtherApps: true)
@@ -19,26 +21,46 @@ enum MoveToApplications {
                : "Sweep will reopen from Applications.")
         alert.addButton(withTitle: "Move to Applications")
         alert.addButton(withTitle: "Not Now")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-
-        do {
-            let fm = FileManager.default
-            if fm.fileExists(atPath: destination.path) { try fm.trashItem(at: destination, resultingItemURL: nil) }
-            try fm.copyItem(at: current, to: destination)
-            try? fm.trashItem(at: current, resultingItemURL: nil)
-        } catch {
-            let failed = NSAlert()
-            failed.messageText = "Sweep could not move itself"
-            failed.informativeText = "Drag Sweep into the Applications folder in Finder instead. \(error.localizedDescription)"
-            failed.runModal()
+        guard alert.runModal() == .alertFirstButtonReturn else {
+            UserDefaults.standard.set(current.path, forKey: declinedKey)
             return
         }
 
+        // Copied in beside the old copy first, so a failed copy never leaves Applications empty.
+        let fm = FileManager.default
+        let staged = destination.deletingLastPathComponent().appendingPathComponent(".moving-\(UUID().uuidString).app")
+        var trashed: NSURL?
+        do {
+            try fm.copyItem(at: current, to: staged)
+            if fm.fileExists(atPath: destination.path) { try fm.trashItem(at: destination, resultingItemURL: &trashed) }
+            try fm.moveItem(at: staged, to: destination)
+        } catch {
+            try? fm.removeItem(at: staged)
+            if let trashed { try? fm.moveItem(at: trashed as URL, to: destination) }
+            fail("Sweep could not move itself", "Drag Sweep into the Applications folder in Finder instead. \(error.localizedDescription)")
+            return
+        }
+        try? fm.trashItem(at: current, resultingItemURL: nil)
+
         let config = NSWorkspace.OpenConfiguration()
         config.createsNewApplicationInstance = true
-        NSWorkspace.shared.openApplication(at: destination, configuration: config) { _, _ in
-            DispatchQueue.main.async { NSApp.terminate(nil) }
+        NSWorkspace.shared.openApplication(at: destination, configuration: config) { _, error in
+            DispatchQueue.main.async {
+                // Quitting is only safe once the new copy is running.
+                if let error {
+                    fail("Sweep is in Applications but could not reopen", "Open it from the Applications folder. \(error.localizedDescription)")
+                } else {
+                    NSApp.terminate(nil)
+                }
+            }
         }
+    }
+
+    private static func fail(_ title: String, _ detail: String) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = detail
+        alert.runModal()
     }
 
     /// Anywhere but an Applications folder, except build output, which is run in place on purpose.
