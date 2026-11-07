@@ -333,7 +333,10 @@ final class MemoryMonitor {
     private func considerGrowthWarning() -> Bool {
         guard suggestsWhenLow else { return false }
         let now = Date()
-        for hog in latestHogs where hog.growth != nil {
+        // Same as every other quit suggestion: never the app in use, never Sweep itself.
+        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let me = ProcessInfo.processInfo.processIdentifier
+        for hog in latestHogs where hog.growth != nil && hog.id != front && hog.id != me {
             let key = hog.bundleURL?.standardizedFileURL.path ?? hog.name
             guard MemoryGrowth.warningAllowed(suggestsWhenLow: suggestsWhenLow,
                 suggestsBrowsers: suggestsBrowsers, isBrowser: isBrowser(hog),
