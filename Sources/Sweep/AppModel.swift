@@ -341,7 +341,10 @@ final class AppModel {
         didSet {
             UserDefaults.standard.set(lowStorageLimitGB, forKey: "sweep.storage.limitGB")
             if lowStorageLimitGB != oldValue {
+                // A new limit starts fresh: alert the next time space is below it.
                 storageRecovered = false
+                lastStorageAlert = nil
+                UserDefaults.standard.removeObject(forKey: "sweep.storage.lastAlert")
                 LowStorageAlertPanel.shared.close()
             }
         }
