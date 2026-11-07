@@ -1,8 +1,11 @@
 #!/bin/bash
 # Packs dist/Sweep.app into dist/Sweep.dmg: the app, an Applications shortcut, and the
-# designed background, laid out without driving Finder. Run ./build.sh first.
+# designed background, laid out without driving Finder.
 set -e
 cd "$(dirname "$0")/.."
+# Always pack a fresh build of the checked-out branch, never whatever an earlier build left in dist.
+echo "==> building $(git branch --show-current)"
+./build.sh
 TOOLS=.build/dmgtools
 [ -x "$TOOLS/bin/dmgbuild" ] || { python3 -m venv "$TOOLS" && "$TOOLS/bin/pip" install -q dmgbuild; }
 WORK=$(mktemp -d)
