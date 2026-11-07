@@ -20,9 +20,15 @@ enum OldProjectFiles {
         return lastChanged <= now.addingTimeInterval(-90 * 86_400)
     }
 
-    static func detail(_ lastChanged: Date, now: Date) -> String {
+    /// What brings the folder back. Nothing rebuilds these by itself, so say what does.
+    static let restoreCommand: [String: String] = [
+        "node_modules": "npm install", ".build": "swift build", "target": "cargo build",
+        "Pods": "pod install", ".venv": "pip install", "venv": "pip install"
+    ]
+
+    static func detail(_ lastChanged: Date, folder: String, now: Date) -> String {
         let months = max(1, Int(now.timeIntervalSince(lastChanged) / (30 * 86_400)))
-        return "Untouched for \(months) month\(months == 1 ? "" : "s") · rebuilds on its own"
+        return "Untouched for \(months) month\(months == 1 ? "" : "s") · \(restoreCommand[folder] ?? "a rebuild") brings it back"
     }
 
     // No persisted data. Keep at most 1,000 result rows and six candidates per project.
@@ -33,7 +39,9 @@ enum OldProjectFiles {
         func stopped() -> Bool {
             ScanWork.isCancelled || Date() >= deadline || items.count >= itemLimit
         }
-        func inspect(_ project: URL) {
+        // A folder inside a git repository is only as old as the whole repository.
+        var ages: [String: Date?] = [:]
+        func inspect(_ project: URL, within root: URL) {
             guard !stopped() else { return }
             let candidates = proofFiles.keys.sorted().compactMap { name -> URL? in
                 let folder = project.appendingPathComponent(name)
@@ -41,14 +49,16 @@ enum OldProjectFiles {
                       hasProof(name, in: project), !SafetyList.isProtected(folder) else { return nil }
                 return folder
             }
-            guard !candidates.isEmpty,
-                  let changed = lastChange(in: project, deadline: deadline, now: now) else { return }
+            guard !candidates.isEmpty else { return }
+            let measured = repositoryRoot(of: project, within: root)
+            if ages[measured.path] == nil { ages[measured.path] = lastChange(in: measured, deadline: deadline, now: now) }
+            guard let changed = ages[measured.path] ?? nil else { return }
             for folder in candidates {
                 guard !stopped() else { break }
                 let size = FileUtils.size(of: folder, deadline: deadline)
                 guard size > 0, !ScanWork.isCancelled else { continue }
                 items.append(ScanItem(name: "\(project.lastPathComponent) · \(folder.lastPathComponent)",
-                    url: folder, size: size, detail: detail(changed, now: now), selected: false))
+                    url: folder, size: size, detail: detail(changed, folder: folder.lastPathComponent, now: now), selected: false))
             }
         }
 
@@ -57,7 +67,7 @@ enum OldProjectFiles {
             let root = home.appendingPathComponent(name)
             guard FileSnapshot.read(root)?.isDirectory == true,
                   !SafetyList.blocksTraversal(root) else { continue }
-            inspect(root)
+            inspect(root, within: root)
             guard !stopped(), let walker = FileManager.default.enumerator(
                 at: root, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
             ) else { continue }
@@ -71,10 +81,20 @@ enum OldProjectFiles {
                 }
                 // A candidate folder is one level below its project, at most five below the root.
                 if walker.level >= 4 { walker.skipDescendants() }
-                inspect(project)
+                inspect(project, within: root)
             }
         }
         return items
+    }
+
+    /// The outermost folder between the search root and the project that holds a .git.
+    private static func repositoryRoot(of project: URL, within root: URL) -> URL {
+        var found = project, folder = project
+        while folder.path.hasPrefix(root.path + "/") {
+            if FileSnapshot.read(folder.appendingPathComponent(".git")) != nil { found = folder }
+            folder = folder.deletingLastPathComponent()
+        }
+        return found
     }
 
     private static func hasProof(_ name: String, in project: URL) -> Bool {
@@ -106,20 +126,19 @@ enum OldProjectFiles {
             if snapshot.isDirectory {
                 if hasProof(name, in: url.deletingLastPathComponent()) {
                     walker.skipDescendants()
-                    continue
-                }
-                if name == ".git" {
-                    walker.skipDescendants()
-                    for reference in ["HEAD", "index"] {
-                        let file = url.appendingPathComponent(reference)
-                        guard let ref = FileSnapshot.read(file) else {
-                            if errno == ENOENT { continue }
-                            return nil
-                        }
-                        guard ref.mode & S_IFMT == S_IFREG, fm.isReadableFile(atPath: file.path) else { return nil }
-                        newest = max(newest, modified(ref))
+                    // A build or install rewrites the folder's top level, and that counts as use.
+                    newest = max(newest, modified(snapshot))
+                    for child in (try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)) ?? [] {
+                        if let top = FileSnapshot.read(child) { newest = max(newest, modified(top)) }
                     }
                     if !isOld(newest, now: now) { return nil }
+                    continue
+                }
+                // Git's object store is rewritten by background fetches and packing, not by work.
+                // Everything else in .git counts: refs and logs move with every commit, including
+                // commits made from a separate worktree.
+                if name == "objects", url.deletingLastPathComponent().lastPathComponent == ".git" {
+                    walker.skipDescendants()
                     continue
                 }
             }

@@ -64,7 +64,8 @@ final class OldProjectFilesTests: XCTestCase {
         XCTAssertTrue(OldProjectFiles.isOld(cutoff, now: now))
         XCTAssertFalse(OldProjectFiles.isOld(cutoff.addingTimeInterval(1), now: now))
         XCTAssertFalse(OldProjectFiles.isOld(nil, now: now))
-        XCTAssertEqual(OldProjectFiles.detail(old, now: now), "Untouched for 5 months · rebuilds on its own")
+        XCTAssertEqual(OldProjectFiles.detail(old, folder: "node_modules", now: now), "Untouched for 5 months · npm install brings it back")
+        XCTAssertEqual(OldProjectFiles.detail(old, folder: ".build", now: now), "Untouched for 5 months · swift build brings it back")
     }
 
     func testOldProjectIsFoundAndUnticked() throws {
@@ -72,7 +73,7 @@ final class OldProjectFilesTests: XCTestCase {
         let item = try XCTUnwrap(scan().first)
         XCTAssertEqual(item.url, project.appendingPathComponent("node_modules"))
         XCTAssertEqual(item.name, "Redwood · node_modules")
-        XCTAssertEqual(item.detail, "Untouched for 5 months · rebuilds on its own")
+        XCTAssertEqual(item.detail, "Untouched for 5 months · npm install brings it back")
         XCTAssertGreaterThan(item.size, 0)
         XCTAssertFalse(item.selected)
         XCTAssertFalse(item.permanentDelete)
@@ -189,6 +190,36 @@ final class OldProjectFilesTests: XCTestCase {
     func testSafetyListFiltersCandidates() throws {
         let project = try project("Developer/BitwardenProject")
         XCTAssertTrue(SafetyList.isProtected(project.appendingPathComponent("node_modules")))
+        XCTAssertTrue(scan().isEmpty)
+    }
+
+    func testUntouchedFolderInsideAnActiveRepositoryIsKept() throws {
+        let repo = directory.appendingPathComponent("Developer/mono")
+        try file(".git/HEAD", in: repo)
+        try file("backend/app.py", in: repo)
+        try project("Developer/mono/frontend")
+        try age(repo)
+        try FileManager.default.setAttributes([.modificationDate: now],
+            ofItemAtPath: repo.appendingPathComponent("backend/app.py").path)
+        XCTAssertTrue(scan().isEmpty)
+    }
+
+    func testRecentBuildCountsAsUse() throws {
+        let project = try project()
+        try FileManager.default.setAttributes([.modificationDate: now],
+            ofItemAtPath: project.appendingPathComponent("node_modules/dependency.txt").path)
+        XCTAssertTrue(scan().isEmpty)
+    }
+
+    func testCommitFromAnotherWorktreeCountsAsUse() throws {
+        let project = try project()
+        for path in [".git/HEAD", ".git/index", ".git/refs/heads/feature", ".git/objects/pack"] { try file(path, in: project) }
+        try age(project)
+        try FileManager.default.setAttributes([.modificationDate: now],
+            ofItemAtPath: project.appendingPathComponent(".git/objects/pack").path)
+        XCTAssertEqual(scan().count, 1)
+        try FileManager.default.setAttributes([.modificationDate: now],
+            ofItemAtPath: project.appendingPathComponent(".git/refs/heads/feature").path)
         XCTAssertTrue(scan().isEmpty)
     }
 
