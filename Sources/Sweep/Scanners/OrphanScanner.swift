@@ -182,6 +182,133 @@ enum OrphanScanner {
         folder == "Library/LaunchAgents" && !PerformanceScanner.targetIsMissing(url)
     }
 
+    /// Browser automation names some apps by channel instead of path; Playwright's
+    /// `channel="chrome"` is how the PowerSchool digest broke when Chrome was uninstalled.
+    private static let automationChannels: [String: String] = [
+        "com.google.Chrome": "chrome", "com.google.Chrome.beta": "chrome-beta", "com.microsoft.edgemac": "msedge",
+    ]
+
+    /// One launchd job or crontab line: what it runs, and the text of that command plus any
+    /// script it names.
+    struct ScheduledJob {
+        var label: String
+        var plist: URL?
+        var paths: [String]
+        var text: String
+    }
+
+    /// Every background job on this Mac, read once however many apps are checked against it.
+    static func scheduledJobs(
+        folders: [URL] = [FileUtils.home.appending(path: "Library/LaunchAgents"),
+                          URL(fileURLWithPath: "/Library/LaunchAgents"), URL(fileURLWithPath: "/Library/LaunchDaemons")],
+        crontab: String? = userCrontab()
+    ) -> [ScheduledJob] {
+        var jobs: [ScheduledJob] = folders.flatMap { FileUtils.children(of: $0) }
+            .filter { $0.pathExtension == "plist" }.compactMap { plist in
+                guard let data = try? Data(contentsOf: plist),
+                      let parsed = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+                else { return nil }
+                let arguments = [parsed["Program"] as? String].compactMap { $0 } + (parsed["ProgramArguments"] as? [String] ?? [])
+                return job(label: parsed["Label"] as? String ?? plist.deletingPathExtension().lastPathComponent,
+                           plist: plist, arguments: arguments, directory: parsed["WorkingDirectory"] as? String)
+            }
+        for line in (crontab ?? "").split(separator: "\n").map({ $0.trimmingCharacters(in: .whitespaces) })
+        where !line.isEmpty && !line.hasPrefix("#") {
+            jobs.append(job(label: "cron: " + line.prefix(40), plist: nil, arguments: [line], directory: nil))
+        }
+        return jobs
+    }
+
+    private static func job(label: String, plist: URL?, arguments: [String], directory: String?) -> ScheduledJob {
+        // An argument can be a whole shell command, so its words are candidates too. Relative
+        // names are tried against the job's working directory and anything it `cd`s into.
+        // Quotes keep a path with spaces in one piece, the way the shell would.
+        var words: [String] = [], current = "", quote: Character?
+        for character in arguments.joined(separator: "\n") {
+            if let open = quote {
+                if character == open { quote = nil } else { current.append(character) }
+            } else if character == "\"" || character == "'" {
+                quote = character
+            } else if character.isWhitespace || ";&|()".contains(character) {
+                if !current.isEmpty { words.append(current); current = "" }
+            } else {
+                current.append(character)
+            }
+        }
+        if !current.isEmpty { words.append(current) }
+        var folders = [directory].compactMap { $0 }
+        for (index, word) in words.enumerated() where word == "cd" && index + 1 < words.count { folders.append(words[index + 1]) }
+        let home = FileUtils.home.path(percentEncoded: false)
+        func absolute(_ path: String) -> String {
+            path == "~" || path.hasPrefix("~/") ? home + path.dropFirst() : path
+        }
+        var paths: [String] = [], seen = Set<String>()
+        for candidate in arguments + words {
+            let path = absolute(candidate)
+            for full in path.hasPrefix("/") ? [path] : folders.map({ absolute($0) + "/" + path }) where seen.insert(full).inserted {
+                paths.append(full)
+            }
+        }
+        var text = arguments.joined(separator: " ")
+        // shortcut: reads the scripts a job names directly, not what those scripts import; follow imports if a miss shows up.
+        for path in paths.prefix(40) {
+            let url = URL(fileURLWithPath: path)
+            guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                  values.isRegularFile == true, (values.fileSize ?? 0) < 2_000_000,
+                  let script = try? String(contentsOf: url, encoding: .utf8) else { continue }
+            text += "\n" + script
+        }
+        return ScheduledJob(label: label, plist: plist, paths: paths, text: text)
+    }
+
+    static func userCrontab() -> String? {
+        let process = Process(), pipe = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/crontab")
+        process.arguments = ["-l"]
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return nil }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return process.terminationStatus == 0 ? String(decoding: data, as: UTF8.self) : nil
+    }
+
+    /// Labels of the jobs that mention the app, by path, by name or by automation channel, and
+    /// so may stop working once it is gone. `own` is what the uninstall removes with the app:
+    /// a job that is one of those files, or runs from them, is the app's own and not listed.
+    static func jobsDepending(on app: URL, bundleID: String?, name: String? = nil, own: [URL] = [],
+                              jobs: [ScheduledJob]) -> [String] {
+        func plain(_ url: URL) -> String {
+            // Directory URLs end in "/", which a script naming just the bundle would not have.
+            let path = url.standardizedFileURL.path(percentEncoded: false)
+            return path.hasSuffix("/") ? String(path.dropLast()) : path
+        }
+        let appPath = plain(app), leftovers = own.map(plain)
+        func inside(_ path: String, _ folders: [String]) -> Bool {
+            folders.contains { path == $0 || path.hasPrefix($0 + "/") }
+        }
+        var needles = [appPath]
+        if let executable = Bundle(url: app)?.executableURL?.lastPathComponent {
+            needles += ["/\(executable)\"", "/\(executable)'"]   // a quoted path ending in the executable
+        }
+        if let name, !name.isEmpty {
+            // `open -a Name` and AppleScript's `application "Name"`, in shell and in argument-list form.
+            needles += ["-a \"\(name)\"", "-a '\(name)'", "'-a', '\(name)'", "\"-a\", \"\(name)\"",
+                        "application \"\(name)\"", "application \\\"\(name)\\\""]
+        }
+        if let channel = automationChannels[bundleID ?? ""] {
+            needles += ["=", ": ", ":"].flatMap { ["channel\($0)\"\(channel)\"", "channel\($0)'\(channel)'"] }
+        }
+        return jobs.filter { job in
+            // The app's own: the job file goes with it, it is named after the app, it runs the app itself, or it runs from the app's files.
+            if let plist = job.plist, inside(plain(plist), leftovers) { return false }
+            if let bundleID, !bundleID.isEmpty, job.label.lowercased().hasPrefix(bundleID.lowercased()) { return false }
+            if let program = job.paths.first, inside(program, [appPath]) { return false }
+            if job.paths.contains(where: { inside($0, leftovers) }) { return false }
+            return needles.contains { job.text.contains($0) }
+        }.map(\.label).sorted()
+    }
+
     /// Only reverse-DNS names are considered. A folder called "Steam" could belong to anything;
     /// "com.valvesoftware.steam" is unambiguous.
     private static func looksLikeBundleIdentifier(_ name: String) -> Bool {

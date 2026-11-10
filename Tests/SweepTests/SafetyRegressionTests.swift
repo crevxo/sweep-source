@@ -37,6 +37,59 @@ final class SafetyRegressionTests: XCTestCase {
         XCTAssertFalse(OrphanScanner.isWorkingJob(working, in: "Library/Preferences"))
     }
 
+    func testUninstallWarnsAboutJobsThatUseTheApp() throws {
+        let agents = directory.appendingPathComponent("LaunchAgents")
+        try FileManager.default.createDirectory(at: agents, withIntermediateDirectories: true)
+        let app = directory.appendingPathComponent("Helium.app", isDirectory: true)
+        try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
+        let script = directory.appendingPathComponent("ps_digest.py")
+        try Data("subprocess.run(['open', '-a', '\(app.path)'])".utf8).write(to: script)
+        let chromeScript = directory.appendingPathComponent("old.py")
+        try Data("p.chromium.launch(channel=\"chrome\")".utf8).write(to: chromeScript)
+        for (label, arguments) in [("com.santi.psdigest", ["/usr/bin/caffeinate", "-i", "/usr/bin/python3", script.path]),
+                                   ("com.santi.old", ["/usr/bin/python3", chromeScript.path]),
+                                   ("com.other.job", ["/usr/bin/true"])] {
+            try PropertyListSerialization.data(fromPropertyList: ["Label": label, "ProgramArguments": arguments], format: .xml, options: 0)
+                .write(to: agents.appendingPathComponent(label + ".plist"))
+        }
+
+        let jobs = OrphanScanner.scheduledJobs(folders: [agents], crontab: nil)
+        XCTAssertEqual(OrphanScanner.jobsDepending(on: app, bundleID: "net.imput.helium", jobs: jobs), ["com.santi.psdigest"])
+        XCTAssertEqual(OrphanScanner.jobsDepending(on: URL(fileURLWithPath: "/Applications/Google Chrome.app"),
+                                                   bundleID: "com.google.Chrome", jobs: jobs), ["com.santi.old"])
+        XCTAssertEqual(OrphanScanner.jobsDepending(on: URL(fileURLWithPath: "/Applications/Notes.app"), bundleID: nil, jobs: jobs), [])
+    }
+
+    func testJobWarningSkipsOwnJobsAndFollowsShellCommandsNamesAndCron() throws {
+        let agents = directory.appendingPathComponent("LaunchAgents")
+        let work = directory.appendingPathComponent("work dir")
+        let support = directory.appendingPathComponent("Support/Curfew")
+        for folder in [agents, work, support] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        let discord = URL(fileURLWithPath: "/Applications/Discord.app"), curfew = URL(fileURLWithPath: "/Applications/Curfew.app")
+        try Data("tell application \"Discord\" to quit\nconfig = {\"chrome\": 1}".utf8).write(to: work.appendingPathComponent("run.sh"))
+        try Data("#!/bin/bash".utf8).write(to: support.appendingPathComponent("wrapper.sh"))
+        let plists: [(String, [String: Any])] = [
+            ("com.curfew.login", ["ProgramArguments": [curfew.path + "/Contents/MacOS/Curfew"]]),
+            ("com.curfew.close", ["ProgramArguments": ["/bin/bash", support.path + "/wrapper.sh", "--app", discord.path]]),
+            ("com.me.shell", ["ProgramArguments": ["/bin/sh", "-c", "cd '\(work.path)' && ./run.sh"]]),
+            ("com.me.relative", ["ProgramArguments": ["/bin/sh", "run.sh"], "WorkingDirectory": work.path]),
+        ]
+        for (label, body) in plists {
+            try PropertyListSerialization.data(fromPropertyList: body.merging(["Label": label]) { a, _ in a }, format: .binary, options: 0)
+                .write(to: agents.appendingPathComponent(label + ".plist"))
+        }
+        let jobs = OrphanScanner.scheduledJobs(folders: [agents], crontab: "# note\n0 6 * * * open -a \"Discord\"\n")
+
+        // Curfew's own login item and the job that runs from its support files are not warnings about Curfew.
+        XCTAssertEqual(OrphanScanner.jobsDepending(on: curfew, bundleID: "com.curfew", name: "Curfew", own: [support], jobs: jobs), [])
+        // The same close job does depend on Discord, as do scripts reached through a shell and by name.
+        XCTAssertEqual(OrphanScanner.jobsDepending(on: discord, bundleID: "com.hnc.Discord", name: "Discord", jobs: jobs),
+                       ["com.curfew.close", "com.me.relative", "com.me.shell", "cron: 0 6 * * * open -a \"Discord\""])
+        // A quoted "chrome" that is not a browser channel is not a dependency on Chrome.
+        XCTAssertEqual(OrphanScanner.jobsDepending(on: URL(fileURLWithPath: "/Applications/Google Chrome.app"),
+                                                   bundleID: "com.google.Chrome", name: "Google Chrome", jobs: jobs), [])
+    }
+
     private func run(_ request: CleanupWorker.Request) -> CleanupWorker.Result {
         var request = request
         request.trashHome = directory

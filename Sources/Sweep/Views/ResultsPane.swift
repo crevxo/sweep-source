@@ -641,6 +641,8 @@ struct EmptyResult: View {
 private struct ActionBar: View {
     @Environment(AppModel.self) private var model
     @State private var confirming = false
+    /// "job uses app" lines for the apps about to be uninstalled; read when the button is pressed.
+    @State private var breakingJobs: [String] = []
 
     var body: some View {
         HStack(spacing: 16) {
@@ -657,7 +659,23 @@ private struct ActionBar: View {
 
             Button {
                 Sound.clickDown()
-                confirming = true
+                guard model.section == .applications else {
+                    breakingJobs = []
+                    confirming = true
+                    return
+                }
+                // Reading every job and its scripts takes a moment, so it stays off the main thread.
+                let apps = model.apps.filter { model.selectedApps.contains($0.id) }
+                Task {
+                    breakingJobs = await Task.detached(priority: .userInitiated) {
+                        let jobs = OrphanScanner.scheduledJobs()
+                        return apps.flatMap { app in
+                            OrphanScanner.jobsDepending(on: app.url, bundleID: app.bundleID, name: app.name,
+                                                        own: app.leftovers, jobs: jobs).map { "\($0) uses \(app.name)" }
+                        }
+                    }.value
+                    confirming = true
+                }
             } label: {
                 Text(buttonLabel)
                         .font(.system(size: 14, weight: .semibold))
@@ -742,7 +760,10 @@ private struct ActionBar: View {
     }
 
     private var listMessage: String {
-        CleanupWording.message(kind: model.removalKind, permanent: model.deletePermanently,
+        let extra = breakingJobs.count > 6 ? ["and \(breakingJobs.count - 6) more"] : []
+        let jobs = breakingJobs.isEmpty ? "" : "Scheduled jobs that may stop working:\n"
+            + (breakingJobs.prefix(6) + extra).joined(separator: "\n") + "\n\n"
+        return jobs + CleanupWording.message(kind: model.removalKind, permanent: model.deletePermanently,
             permanentBytes: model.permanentSelectedTotal, everyCopy: model.deletesEveryCopyOfDuplicate,
             applications: model.section == .applications)
     }
