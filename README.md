@@ -32,23 +32,19 @@ the Mac starts swapping hard.
 
 ## Safety
 
-Nothing is deleted without being shown to you first. A built-in safety list
-keeps Sweep away from files that look like junk but are not, including active app
-support data, anything inside a running app, and system paths that should
-never be touched.
+A built-in safety list keeps Sweep away from active app support data, anything
+inside a running app, and system paths.
 
 Removing system-level leftovers needs a root helper. Sweep asks for it only
-when a scan actually finds something there, and never hands root a path it
-was given by something else.
+when a scan finds something there.
 
 ## Permissions
 
 Full Disk Access, so Sweep can measure and clean caches across your Library
 folders. Without it, the scans still run but see much less.
 
-The build signs with a stable local certificate rather than ad-hoc,
-specifically so macOS keeps that Full Disk Access grant across rebuilds
-instead of dropping it every time.
+The build signs with a stable local certificate so macOS keeps the Full Disk
+Access grant across rebuilds.
 
 ## Building it again
 
