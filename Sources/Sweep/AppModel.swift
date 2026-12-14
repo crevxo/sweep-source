@@ -258,7 +258,7 @@ final class AppModel {
     /// for. Nil for the Trash: emptying it shows its own progress where it was started, and
     /// should not replace whatever tool happens to be open.
     var cleaningSection: Section?
-    var cleanupFailures: [String] = []
+    var cleanupFailures: [CleanupFailure] = []
     var cleanupProgress = CleanupProgress()
     var cleanupStop: ScanWork.Cancellation?
     var cleanupStopRequested = false
@@ -545,26 +545,29 @@ final class AppModel {
                 junkGroups = ScanResults.unique(junkGroups + found2)
 
             case .smartCare:
-                // One pass over everything. Each scanner owns a slice of the progress bar,
-                // sized roughly by how long it actually takes.
-                let found3 = await JunkScanner.scan(progress: report(0.00, 0.18))
+                // Two streams at once: the Library-side scans one after another, and a single
+                // walk of your own files for duplicates and large files alongside them. They
+                // read different parts of the disk, so neither waits on the other.
+                let split = SplitProgress(report(), streams: 2)
+                let library = split.stream(0)
+                async let homeFiles = HomeFilesScanner.scan(progress: split.stream(1))
+
+                let found3 = await JunkScanner.scan(progress: SplitProgress.slice(library, 0.00, 0.45))
                 guard !Task.isCancelled, scanGeneration[target] == generation else { return }
                 junkGroups = found3
-                let found4 = await OrphanScanner.scan(progress: report(0.18, 0.10))
+                let found4 = await OrphanScanner.scan(progress: SplitProgress.slice(library, 0.45, 0.25))
                 guard !Task.isCancelled, scanGeneration[target] == generation else { return }
                 junkGroups = ScanResults.unique(junkGroups + found4)
-                let found5 = await PerformanceScanner.scan(progress: report(0.28, 0.06))
+                let found5 = await PerformanceScanner.scan(progress: SplitProgress.slice(library, 0.70, 0.10))
                 guard !Task.isCancelled, scanGeneration[target] == generation else { return }
                 performanceGroups = found5
-                let found6 = await AppScanner.scan(progress: report(0.34, 0.18))
+                let found6 = await AppScanner.scan(progress: SplitProgress.slice(library, 0.80, 0.20))
                 guard !Task.isCancelled, scanGeneration[target] == generation else { return }
                 apps = found6
-                let found7 = await DuplicateScanner.scan(progress: report(0.52, 0.26))
+                let found7 = await homeFiles
                 guard !Task.isCancelled, scanGeneration[target] == generation else { return }
-                duplicateGroups = found7
-                let found8 = await ClutterScanner.scan(progress: report(0.78, 0.22))
-                guard !Task.isCancelled, scanGeneration[target] == generation else { return }
-                clutterGroups = found8
+                duplicateGroups = found7.duplicates
+                clutterGroups = found7.clutter
 
                 // Junk first because it is what people act on. Duplicates and startup items
                 // arrive unticked here: in a combined scan the Clean button has a much wider
@@ -870,14 +873,15 @@ final class AppModel {
                         result.entries += traces.filter { !reported.contains($0.path) }.map {
                             CleanupEntry(originalPath: $0.path, status: .skipped, message: "The helper did not confirm removal.")
                         }
-                        if entries.contains(where: { $0.status == .failed }) || traces.contains(where: { !reported.contains($0.path) }) {
-                            cleanupFailures.append("Some system files could not be removed.")
+                        let left = entries.filter { $0.status == .failed }.count + traces.filter { !reported.contains($0.path) }.count
+                        if left > 0 {
+                            cleanupFailures.append(CleanupFailure(reason: "Some system files could not be removed.", count: left))
                         }
                     }
                 } catch PrivilegedHelper.Failure.cancelled {
-                    cleanupFailures.append("System files were left in place because the password prompt was cancelled.")
+                    cleanupFailures.append(CleanupFailure(reason: "System files were left in place because the password prompt was cancelled.", advice: "Clean again and enter your password when asked.", count: 0))
                 } catch {
-                    cleanupFailures.append("System files could not be removed: " + String(describing: error))
+                    cleanupFailures.append(CleanupFailure(reason: "System files could not be removed: " + String(describing: error), count: 0))
                 }
             }
             if !systemKeys.isEmpty && !stop.isCancelled {
@@ -892,32 +896,36 @@ final class AppModel {
                     extra += erased.reduce(0) { $0 + $1.bytes }
                     result.removed += erased.count
                     result.entries += entries
-                    if entries.contains(where: { $0.status == .failed }) {
-                        cleanupFailures.append("Some system junk could not be removed.")
+                    let left = entries.filter { $0.status == .failed }.count
+                    if left > 0 {
+                        cleanupFailures.append(CleanupFailure(reason: "Some system junk could not be removed.", count: left))
                     }
                     systemJunk = []
                     systemJunkSelected = []
                     systemJunkStatus = .done
                 } catch PrivilegedHelper.Failure.cancelled {
                     systemJunkStatus = .cancelled
-                    cleanupFailures.append("System junk was left in place because the password prompt was cancelled.")
+                    cleanupFailures.append(CleanupFailure(reason: "System junk was left in place because the password prompt was cancelled.", advice: "Clean again and enter your password when asked.", count: 0))
                 } catch {
                     systemJunkStatus = .failed(String(describing: error))
-                    cleanupFailures.append("System junk could not be removed: " + String(describing: error))
+                    cleanupFailures.append(CleanupFailure(reason: "System junk could not be removed: " + String(describing: error), count: 0))
                 }
             }
             refreshDiskNumbers()
             result.bytes += extra
             await activity.add(result, kind: kind)
-            if let error = activity.persistenceError { cleanupFailures.append(error) }
+            if let error = activity.persistenceError { cleanupFailures.append(CleanupFailure(reason: error, count: 0)) }
             if result.removed > 0 { Sound.cleanComplete() }
-            invalidateOtherSections(except: target)
+            let removedPaths = result.entries
+                .filter { [.trashed, .erased, .disabled].contains($0.status) }
+                .map(\.originalPath)
+            pruneOtherSections(removed: ScanResults.Removed(removedPaths), except: target)
             completion = CleanupSummary(
                 freed: result.bytes, itemCount: result.removed,
                 freeBefore: freeBefore, freeAfter: freeSpace,
                 verb: target == .applications ? "Uninstalled" : "Cleaned up",
-                detail: (result.stopped ? "Stopped. " : "") + "\(result.removed) item(s) removed."
-                    + (cleanupFailures.isEmpty ? "" : " Some items were left in place. See details below."),
+                detail: (result.stopped ? "Stopped. " : "") + "\(result.removed) item\(result.removed == 1 ? "" : "s") removed."
+                    + CleanupFailure.leftInPlace(cleanupFailures),
                 pendingInTrash: result.trashed
             )
             isCleaning = false
@@ -1017,6 +1025,36 @@ final class AppModel {
         }
     }
 
+    /// After a clean, other tools keep whatever the clean did not touch, so they do not all
+    /// have to scan again. Space Lens is the exception: every folder above a removed item now
+    /// measures smaller, and its sizes are cached per folder, so it is cleared.
+    private func pruneOtherSections(removed: ScanResults.Removed, except kept: Section) {
+        storage.updated = nil
+        guard !removed.isEmpty else { return }
+
+        if kept != .cleanup { junkGroups = ScanResults.pruning(junkGroups, removed: removed) }
+        if kept != .performance { performanceGroups = ScanResults.pruning(performanceGroups, removed: removed) }
+        if kept != .duplicates { duplicateGroups = ScanResults.pruning(duplicateGroups, removed: removed) }
+        if kept != .largeFiles { clutterGroups = ScanResults.pruning(clutterGroups, removed: removed) }
+        if kept != .smartCare { smartGroups = ScanResults.pruning(smartGroups, removed: removed) }
+
+        // An app's size includes its leftovers, so an app whose bundle or leftovers were
+        // touched is measured wrong now. The list is cheap to rebuild, so it is cleared.
+        if kept != .applications,
+           apps.contains(where: { app in removed.touches(app.url) || app.leftovers.contains(where: removed.touches) }) {
+            scanGeneration[.applications] = UUID()
+            states[.applications] = .idle
+            apps = []
+            selectedApps.removeAll()
+        }
+
+        if kept != .spaceLens {
+            scanGeneration[.spaceLens] = UUID()
+            states[.spaceLens] = .idle
+            resetSpaceLens()
+        }
+    }
+
     /// Throws away every other section's cached results after something is removed.
     ///
     /// Sections overlap: a file counted under Duplicates may also appear in My Clutter, and an
@@ -1077,7 +1115,8 @@ final class AppModel {
                 do { items = try SafeFileOperations.trashItems() }
                 catch {
                     var failed = CleanupWorker.Result()
-                    failed.failures = ["Could not read the Trash: " + error.localizedDescription]
+                    failed.failures = [CleanupFailure(reason: "Could not read the Trash: " + error.localizedDescription,
+                        advice: "Open the Trash in Finder and empty it there.")]
                     failed.entries = [CleanupEntry(originalPath: FileUtils.home.appending(path: ".Trash").path,
                         status: .failed, message: error.localizedDescription)]
                     return failed
@@ -1087,9 +1126,9 @@ final class AppModel {
             }.value
             await activity.add(result, kind: "Trash")
             cleanupFailures = result.failures
-            if let error = activity.persistenceError { cleanupFailures.append(error) }
+            if let error = activity.persistenceError { cleanupFailures.append(CleanupFailure(reason: error, count: 0)) }
             if result.removed > 0 { Sound.removed() }
-            var detail = (result.stopped ? "Stopped. " : "") + "\(result.removed) item(s) permanently removed."
+            var detail = (result.stopped ? "Stopped. " : "") + "\(result.removed) item\(result.removed == 1 ? "" : "s") permanently removed."
             if result.failures.isEmpty {
                 trashNote = nil
             } else if Self.shouldFinishInFinder(result, stopRequested: stop.isCancelled) {
@@ -1111,7 +1150,7 @@ final class AppModel {
                 }.value
                 if remaining == 0 {
                     trashNote = nil
-                    cleanupFailures = activity.persistenceError.map { [$0] } ?? []
+                    cleanupFailures = activity.persistenceError.map { [CleanupFailure(reason: $0, count: 0)] } ?? []
                     detail += " Finder removed \(locked.count) more."
                 } else {
                     trashNote = "Still in the Trash: \(remaining)"

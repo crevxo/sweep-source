@@ -148,6 +148,12 @@ final class SafetyRegressionTests: XCTestCase {
         XCTAssertEqual(result.bytes, 0)
         XCTAssertEqual(result.nodes.count, 1)
         XCTAssertEqual(result.entries.first?.message, "password manager data")
+        // The message names the thing inside that stopped it, and points Finder at it.
+        let failure = try XCTUnwrap(result.failures.first)
+        XCTAssertEqual(failure.name, "data")
+        XCTAssertEqual(failure.blockedBy?.lastPathComponent, "Bitwarden")
+        XCTAssertTrue(failure.explanation.contains("“Bitwarden”"))
+        XCTAssertNotNil(failure.nextStep)
         XCTAssertTrue(FileUtils.exists(vault))
     }
 
@@ -159,7 +165,7 @@ final class SafetyRegressionTests: XCTestCase {
         let group = ScanGroup(name: "Mixed", icon: "folder", items: [ScanItem(name: "Mixed",
             url: good, size: expected * 2, selected: true, extraURLs: [protected])])
         let result = run(.init(groups: [group], permanent: true))
-        XCTAssertFalse(FileUtils.exists(good), result.failures.joined(separator: "; "))
+        XCTAssertFalse(FileUtils.exists(good), result.failures.map(\.reason).joined(separator: "; "))
         XCTAssertTrue(FileUtils.exists(protected))
         XCTAssertEqual(result.bytes, expected)
         XCTAssertEqual(result.groups.first?.items.first?.url, protected)
@@ -251,7 +257,7 @@ final class SafetyRegressionTests: XCTestCase {
         let expectedBytes = FileUtils.size(of: primary) + FileUtils.size(of: cache) + FileUtils.size(of: preferences)
         let otherIdentity = FileIdentity.read(other)
         let result = run(.init(apps: entries, selectedApps: [entry.id], permanent: permanent))
-        XCTAssertTrue(result.failures.isEmpty, result.failures.joined(separator: "; "))
+        XCTAssertTrue(result.failures.isEmpty, result.failures.map(\.reason).joined(separator: "; "))
         XCTAssertFalse(FileUtils.exists(primary))
         XCTAssertFalse(FileUtils.exists(cache))
         XCTAssertFalse(FileUtils.exists(preferences))

@@ -18,9 +18,15 @@ enum FileUtils {
             let values = try? url.resourceValues(forKeys: [.totalFileAllocatedSizeKey, .fileSizeKey])
             return Int64(values?.totalFileAllocatedSize ?? values?.fileSize ?? 0)
         }
+        return BulkSize.directory(at: url.path, deadline: deadline)
+            ?? sizeByEnumeration(of: url, deadline: deadline)
+    }
 
+    /// The original directory walk, one resource lookup per file. Kept as the fallback when
+    /// the bulk reader cannot open a folder, and as the reference the tests compare against.
+    static func sizeByEnumeration(of url: URL, deadline: Date? = nil) -> Int64 {
         var total: Int64 = 0
-        guard let e = fm.enumerator(
+        guard let e = FileManager.default.enumerator(
             at: url,
             includingPropertiesForKeys: sizeKeys,
             options: [],   // must descend into .app bundles, or every app measures far too small

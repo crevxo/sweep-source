@@ -40,7 +40,7 @@ private struct SpaceRow: View {
                     .font(.system(size: 10))
                     .foregroundStyle(.white.opacity(0.35))
                     .frame(width: 18, height: 18)
-                    .help(SafetyList.protectionReason(for: node.url) ?? "Protected")
+                    .help("Sweep won't remove this: " + (SafetyList.protectionReason(for: node.url) ?? "protected"))
             } else {
                 Checkbox(state: node.selected ? .on : .off) {
                     model.toggleSpaceNode(node.id)

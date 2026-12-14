@@ -44,13 +44,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         false
     }
 
-    /// Clicking the app in Finder or the Dock while it is already running reopens the window.
-    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
-        if !hasVisibleWindows {
-            NSApp.setActivationPolicy(.regular)
-            NSApp.activate(ignoringOtherApps: true)
+    /// SwiftUI's openWindow for the main scene. Set by the menu bar label, which exists
+    /// from launch, because the delegate has no SwiftUI environment of its own.
+    static var openMainScene: (() -> Void)?
+
+    /// The one way to bring the main window up, used by reopen, the menu bar popover and
+    /// the low-storage alert. A minimized window is restored rather than reopened, and if
+    /// the menu bar label has not appeared yet the open is retried for a moment.
+    static func showMainWindow(attempt: Int = 0) {
+        NSApp.setActivationPolicy(.regular)
+        if let minimized = NSApp.windows.first(where: {
+            $0.isMiniaturized && $0.styleMask.contains(.titled) && !($0 is NSPanel)
+        }) {
+            minimized.deminiaturize(nil)
+            minimized.makeKeyAndOrderFront(nil)
+        } else if let open = openMainScene {
+            open()
+        } else if attempt < 20 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                showMainWindow(attempt: attempt + 1)
+            }
+            return
         }
-        return true
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    /// Opening Sweep again from Finder, the Dock, Spotlight or a launcher while it is already
+    /// running brings the window back. Returning true alone is not enough: SwiftUI does not
+    /// recreate a closed `Window` scene for an accessory app, and `hasVisibleWindows` counts
+    /// the menu bar popover, so the reopen used to do nothing at all.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        guard !Self.hasVisibleMainWindow() else {
+            NSApp.activate(ignoringOtherApps: true)
+            return true
+        }
+        Self.showMainWindow()
+        return false
     }
 }
 
@@ -89,13 +118,12 @@ private struct SweepMenuBarLabel: View {
     var body: some View {
         Image(nsImage: SweepMark.menuBarImage)
             .onAppear { [model, openWindow] in
+                AppDelegate.openMainScene = { [openWindow] in openWindow(id: "main") }
                 // The label is present even before either window has been opened.
-                LowStorageAlertPanel.shared.onReview = { [weak model, openWindow] in
+                LowStorageAlertPanel.shared.onReview = { [weak model] in
                     guard let model, !model.storageAlertBusy else { return }
                     model.select(.cleanup)
-                    NSApp.setActivationPolicy(.regular)
-                    openWindow(id: "main")
-                    NSApp.activate(ignoringOtherApps: true)
+                    AppDelegate.showMainWindow()
                     model.scan()
                 }
             }

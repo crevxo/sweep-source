@@ -42,22 +42,33 @@ final class HealthHistory {
         return last.date.timeIntervalSince(first.date) >= 24 * hour
     }
 
-    nonisolated static func cleanMarkers(_ points: [Point], dates: [Date], calendar: Calendar) -> [(date: Date, score: Double)] {
-        guard points.count > 1, let first = points.first, let last = points.last else { return [] }
-        let startDay = calendar.startOfDay(for: first.date)
-        let endDay = calendar.startOfDay(for: last.date)
-        var days: Set<Date> = []
-        var index = 1
-        return dates.sorted().compactMap { date in
-            let day = calendar.startOfDay(for: date)
-            guard day >= startDay, day <= endDay, days.insert(day).inserted else { return nil }
-            let date = min(last.date, max(first.date, date))
-            while index < points.count - 1 && points[index].date < date { index += 1 }
-            let left = points[index - 1], right = points[index]
-            let span = right.date.timeIntervalSince(left.date)
-            let fraction = span > 0 ? date.timeIntervalSince(left.date) / span : 0
-            return (date, Double(left.score) + Double(right.score - left.score) * fraction)
+    /// The readings to draw: the middle one by score from each evenly spaced stretch of time,
+    /// so a brief dip does not read as noise. These are all real readings, never averages, so
+    /// the score shown for a point always matches how high it sits.
+    nonisolated static func trend(_ points: [Point], buckets: Int = 48) -> [Point] {
+        guard let first = points.first, let last = points.last, points.count > 2, buckets > 0 else { return points }
+        let span = last.date.timeIntervalSince(first.date)
+        guard span > 0 else { return [first] }
+        let stretches = Dictionary(grouping: points.dropFirst().dropLast()) {
+            Int($0.date.timeIntervalSince(first.date) / span * Double(buckets))
         }
+        let middles = stretches.sorted { $0.key < $1.key }.map { _, readings in
+            readings.sorted { $0.score < $1.score }[readings.count / 2]
+        }
+        return [first] + middles + [last]
+    }
+
+    /// The range the graph covers. It fits the readings, since most Macs live in the top
+    /// quarter, but never spans less than 20 points, so a one-point change stays small.
+    nonisolated static func scoreRange(_ points: [Point]) -> ClosedRange<Double> {
+        let low = Double(points.map(\.score).min() ?? 0), high = Double(points.map(\.score).max() ?? 100)
+        let bottom = max(0, min(low - 5, high - 20))
+        return bottom...max(high, bottom + 20)
+    }
+
+    /// The recorded reading closest to a moment.
+    nonisolated static func nearest(_ points: [Point], to date: Date) -> Point? {
+        points.min { abs($0.date.timeIntervalSince(date)) < abs($1.date.timeIntervalSince(date)) }
     }
 
     func load(now: Date = Date()) async {

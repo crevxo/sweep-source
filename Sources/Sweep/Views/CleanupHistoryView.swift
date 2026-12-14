@@ -43,7 +43,8 @@ struct CleanupHistoryView: View {
                                                 .font(.system(size: 10, design: .monospaced)).foregroundStyle(.white.opacity(0.5))
                                                 .lineLimit(2).textSelection(.enabled)
                                             if let message = entry.message {
-                                                Text(message).font(.system(size: 11)).foregroundStyle(.white.opacity(0.6))
+                                                Text(entry.status == .failed ? CleanupFailure.explain(message).what : message)
+                                                    .font(.system(size: 11)).foregroundStyle(.white.opacity(0.6))
                                             }
                                         }
                                         Spacer(minLength: 8)
@@ -83,6 +84,7 @@ struct CleanupHistoryView: View {
                 .glassGroup()
             }
         }
+        .buttonStyle(GlassButton())
         .padding(26).foregroundStyle(.white)
         .frame(width: 790, height: 580)
         .background(BackgroundGradient(section: model.section))

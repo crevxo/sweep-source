@@ -16,17 +16,7 @@ enum Recommendations {
     static func current(for model: AppModel) -> [Recommendation] {
         var list: [Recommendation] = []
 
-        if !model.hasFullDiskAccess {
-            list.append(Recommendation(
-                title: "Sweep cannot see your whole disk",
-                detail: "Without Full Disk Access every scan under-reports, sometimes by gigabytes.",
-                icon: "lock.fill",
-                tint: Color(hex: 0xFFC24B),
-                actionLabel: "Open Settings",
-                action: { _ in FileUtils.openFullDiskAccessSettings() }
-            ))
-        }
-
+        // Missing Full Disk Access is not listed: the banner above every page already says so.
         let freeFraction = model.totalSpace > 0
             ? Double(model.freeSpace) / Double(model.totalSpace) : 1
         if freeFraction < 0.15 {

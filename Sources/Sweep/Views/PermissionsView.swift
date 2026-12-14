@@ -44,13 +44,7 @@ struct PermissionsView: View {
                         .foregroundStyle(.white)
                         .padding(.horizontal, 34)
                         .padding(.vertical, 11)
-                        .background(
-                            Capsule().fill(
-                                model.permissions.allGranted
-                                    ? Color(hex: 0x39D96B)
-                                    : Color.white.opacity(0.18)
-                            )
-                        )
+                        .glassPill(model.permissions.allGranted ? Color(hex: 0x39D96B) : nil)
                 }
                 .buttonStyle(.plain)
 
@@ -117,7 +111,7 @@ private struct PermissionRow: View {
                         .foregroundStyle(.white)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 6)
-                        .background(Capsule().fill(.white.opacity(0.2)))
+                        .glassPill()
                 }
                 .buttonStyle(.plain)
             }

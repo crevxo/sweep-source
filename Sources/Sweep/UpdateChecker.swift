@@ -264,7 +264,7 @@ struct UpdateBanner: View {
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 16).padding(.vertical, 7)
-                            .background(Capsule().fill(.white.opacity(0.22)))
+                            .glassPill()
                     }
                     .buttonStyle(.plain)
                     .disabled(!updater.canInstall())
@@ -272,21 +272,22 @@ struct UpdateBanner: View {
                     Button { updater.dismissed = true } label: {
                         Text("Later")
                             .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.7))
+                            .foregroundStyle(.white.opacity(0.85))
+                            .padding(.horizontal, 16).padding(.vertical, 7)
+                            .glassPill()
                     }
                     .buttonStyle(.plain)
                 } else if case .failed = updater.stage {
                     Button("Download manually") {
                         NSWorkspace.shared.open(URL(string: "https://github.com/crevxo/sweep/releases/latest")!)
-                    }.buttonStyle(.plain)
+                    }.buttonStyle(GlassButton())
                 } else if case .downloading = updater.stage {
                     ProgressView().controlSize(.small)
                 }
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 12)
-            .background(.black.opacity(0.35))
-            .glassCard(12)
+            .glassCard(12, tint: .black.opacity(0.35))
         }
     }
 }

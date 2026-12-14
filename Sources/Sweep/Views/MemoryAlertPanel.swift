@@ -148,7 +148,7 @@ private struct MemoryAlertView: View {
                             .minimumScaleFactor(0.8)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 6)
-                            .background(Capsule().fill(Color(hex: 0x8B7BFF)))
+                            .glassPill(Color(hex: 0x8B7BFF))
                     }
                     .buttonStyle(.plain)
                     .layoutPriority(1)
@@ -159,7 +159,7 @@ private struct MemoryAlertView: View {
                             .foregroundStyle(.white.opacity(0.7))
                             .padding(.horizontal, 12)
                             .padding(.vertical, 6)
-                            .background(Capsule().fill(.white.opacity(0.12)))
+                            .glassPill()
                     }
                     .buttonStyle(.plain)
 
@@ -184,7 +184,7 @@ private struct MemoryAlertView: View {
                         .foregroundStyle(.white.opacity(0.7))
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
-                        .background(Capsule().fill(.white.opacity(0.12)))
+                        .glassPill()
                     }
                     .menuStyle(.button)
                     .buttonStyle(.plain)
@@ -197,14 +197,7 @@ private struct MemoryAlertView: View {
         }
         .padding(13)
         .frame(width: 380, alignment: .leading)
-        .background {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(Color(hex: 0x1E1B3A))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .stroke(.white.opacity(0.14), lineWidth: 1)
-                }
-        }
+        .glassPanel(16, color: Color(hex: 0x1E1B3A))
         .preferredColorScheme(.dark)
     }
 }

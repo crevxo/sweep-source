@@ -22,7 +22,7 @@ enum CleanupWorker {
         var bytes: Int64 = 0
         var trashed: Int64 = 0
         var removed = 0
-        var failures: [String] = []
+        var failures: [CleanupFailure] = []
         var uninstalledIDs: [String] = []
         var entries: [CleanupEntry] = []
         var stopped = false
@@ -61,14 +61,14 @@ enum CleanupWorker {
                 : appBundle ? (SafetyList.canUninstall(url) ? nil : "This app is protected.")
                 : SafetyList.protectionReason(for: url)
             if let reason = refusal {
-                result.failures.append("\(url.lastPathComponent): \(reason)")
+                result.failures.append(CleanupFailure(name: url.lastPathComponent, reason: reason, url: url))
                 result.entries.append(CleanupEntry(originalPath: path, status: .failed, message: reason))
                 return false
             }
             let original = url.deletingLastPathComponent().resolvingSymlinksInPath()
                 .appendingPathComponent(url.lastPathComponent).path
             do {
-                guard let expected else { throw RestoreFailure("This item could not be identified when scanned. Scan again.") }
+                guard let expected else { throw RestoreFailure(CleanupFailure.unidentifiedReason) }
                 if url.path.contains("/LaunchAgents/") {
                     guard FileSnapshot.read(url) == expected, PerformanceScanner.unloadAgent(at: url, expected: expected) else {
                         throw RestoreFailure("The background job could not be stopped safely. Its file was kept.")
@@ -85,9 +85,11 @@ enum CleanupWorker {
                 if !permanently { result.trashed += removed.bytes }
             } catch {
                 let message = error.localizedDescription
-                result.failures.append("\(url.lastPathComponent): \(message)")
+                let recovery = (error as? SafeFileOperations.Failure)?.recoveryURL
+                result.failures.append(CleanupFailure(name: url.lastPathComponent, reason: message, url: recovery ?? url,
+                    blockedBy: (error as? RestoreFailure)?.blockedBy.map { url.appendingPathComponent($0) }))
                 result.entries.append(CleanupEntry(originalPath: original, status: .failed, message: message))
-                if let recovery = (error as? SafeFileOperations.Failure)?.recoveryURL {
+                if let recovery {
                     result.entries.append(CleanupEntry(originalPath: original, trashPath: recovery.path,
                         identity: FileIdentity.read(recovery), status: .trashed, message: "Preserved after the operation stopped."))
                 }
@@ -106,7 +108,8 @@ enum CleanupWorker {
         for var app in request.apps {
             guard request.selectedApps.contains(app.id) else { result.apps.append(app); continue }
             guard !request.refusedApps.contains(app.id) else {
-                result.failures.append("\(app.name): could not quit safely; nothing removed.")
+                result.failures.append(CleanupFailure(name: app.name, reason: "It didn't quit, so nothing was removed.",
+                    url: app.url, advice: "Save your work, quit \(app.name) yourself, then uninstall it again."))
                 result.entries.append(CleanupEntry(originalPath: app.url.path, status: .failed, message: "The app did not quit safely."))
                 result.apps.append(app)
                 continue
@@ -151,7 +154,8 @@ enum CleanupWorker {
             for var item in group.items {
                 guard item.selected else { survivors.append(item); continue }
                 guard duplicatesValid else {
-                    result.failures.append("\(item.name): this duplicate set changed. Scan again before removing it.")
+                    result.failures.append(CleanupFailure(name: item.name, reason: "Kept because the copies in this set no longer match the scan.",
+                        url: item.url, advice: "Scan for duplicates again, then clean."))
                     result.entries.append(CleanupEntry(originalPath: item.url.path, status: .skipped, message: "The duplicate set changed since the scan."))
                     survivors.append(item)
                     continue
@@ -169,7 +173,8 @@ enum CleanupWorker {
                         request.progress?(tick)
                     }
                     else {
-                        result.failures.append("\(item.name): could not remove login item.")
+                        result.failures.append(CleanupFailure(name: item.name, reason: "Sweep couldn't turn off this login item.",
+                            advice: "Turn it off in System Settings › General › Login Items & Extensions."))
                         result.entries.append(CleanupEntry(originalPath: item.url.path, status: .failed, message: "Could not remove login item."))
                         survivors.append(item)
                     }

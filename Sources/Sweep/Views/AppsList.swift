@@ -16,24 +16,26 @@ struct AppsList: View {
         VStack(spacing: 12) {
             @Bindable var model = model
             Toggle("Keep settings and personal app data for reinstalling", isOn: $model.keepAppSettings)
-                .toggleStyle(.checkbox).font(.system(size: 12.5)).foregroundStyle(.white.opacity(0.85))
+                .toggleStyle(GlassCheckboxToggle()).font(.system(size: 12.5)).foregroundStyle(.white.opacity(0.85))
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 30)
-            Text("Shared files are always kept. Expand an app to review exactly what stays and what goes.")
-                .font(.system(size: 11)).foregroundStyle(.white.opacity(0.5)).padding(.horizontal, 30)
+            Text("Shared files are always kept.")
+                .font(.system(size: 11)).foregroundStyle(.white.opacity(0.6))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 30)
             HStack(spacing: 12) {
                 HStack(spacing: 7) {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 12))
                         .foregroundStyle(.white.opacity(0.5))
-                    TextField("Search apps", text: $search)
+                    TextField("Search apps", text: $search, prompt: Text("Search apps").foregroundColor(.white.opacity(0.6)))
                         .textFieldStyle(.plain)
                         .font(.system(size: 13))
                         .foregroundStyle(.white)
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
-                .background(.white.opacity(0.09))
-                .glassCard(9)
+                .glassPill()
                 .frame(width: 260)
 
                 Toggle(isOn: $staleOnly) {
@@ -97,11 +99,13 @@ private struct AppRow: View {
                             .foregroundStyle(.white.opacity(0.45))
                     }
                 }
-                Text(app.summary ?? "No description supplied by this app.")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.white.opacity(app.summary == nil ? 0.42 : 0.66))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                if let summary = app.summary {
+                    Text(summary)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.white.opacity(0.66))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
                 Text(app.lastUsedText + leftoverText)
                     .font(.system(size: 11.5))
                     .foregroundStyle(app.isStale ? .orange.opacity(0.85) : .white.opacity(0.5))
@@ -171,10 +175,6 @@ private struct AppRow: View {
             // Uninstalling is irreversible enough that the exact list should be visible
             // beforehand, not summarised as a byte count.
             VStack(alignment: .leading, spacing: 5) {
-                Text("ABOUT THIS APP")
-                    .font(.system(size: 9, weight: .bold))
-                    .tracking(0.8)
-                    .foregroundStyle(.white.opacity(0.4))
 
                 Text(app.summary ?? "This app did not provide a description. Check its bundle ID and location before uninstalling.")
                     .font(.system(size: 12))
@@ -186,28 +186,31 @@ private struct AppRow: View {
                 }
                 DetailLine(label: "Location", value: FileUtils.displayPath(app.url))
 
-                if !app.leftovers.isEmpty {
-                    Text("WOULD ALSO REMOVE")
-                        .font(.system(size: 9, weight: .bold))
-                        .tracking(0.8)
-                        .foregroundStyle(.white.opacity(0.4))
-                        .padding(.top, 5)
-                }
-
-                ForEach(app.leftovers, id: \.self) { url in
-                    VStack(alignment: .leading, spacing: 4) {
-                    Text((model.keepAppSettings && AppScanner.keepForReinstall(url) ? "KEEP · " : "REMOVE · ") + FileUtils.displayPath(url))
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.6))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .textSelection(.enabled)
-                    FileExplanationButton(url: url)
+                let kept = app.leftovers.filter { model.keepAppSettings && AppScanner.keepForReinstall($0) }
+                let removed = app.leftovers.filter { !kept.contains($0) }
+                ForEach([("Also removes", removed), ("Kept for reinstalling", kept)], id: \.0) { heading, urls in
+                    if !urls.isEmpty {
+                        Text(heading)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.55))
+                            .padding(.top, 5)
+                    }
+                    ForEach(urls, id: \.self) { url in
+                        VStack(alignment: .leading, spacing: 4) {
+                        Text(FileUtils.displayPath(url))
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.white.opacity(0.6))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .textSelection(.enabled)
+                        FileExplanationButton(url: url)
+                        }
                     }
                 }
                 if !app.sharedFiles.isEmpty {
-                    Text(app.ownershipVerified ? "SHARED FILES · KEPT" : "OWNERSHIP NOT VERIFIED · KEPT")
-                        .font(.system(size: 9, weight: .bold)).foregroundStyle(.white.opacity(0.5))
+                    Text(app.ownershipVerified ? "Kept, shared with other apps" : "Kept, could not confirm which app owns them")
+                        .font(.system(size: 11, weight: .semibold)).foregroundStyle(.white.opacity(0.55))
+                        .padding(.top, 5)
                     ForEach(app.sharedFiles, id: \.self) { url in
                         Text(FileUtils.displayPath(url)).font(.system(size: 11, design: .monospaced)).foregroundStyle(.white.opacity(0.6))
                     }
@@ -216,7 +219,6 @@ private struct AppRow: View {
             .padding(.horizontal, 18)
             .padding(.vertical, 12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.white.opacity(0.04))
             .glassCard(12)
         }
         }

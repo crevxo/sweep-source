@@ -30,7 +30,7 @@ struct AccessBanner: View {
                     .foregroundStyle(.white)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8)
-                    .background(Capsule().fill(.white.opacity(0.18)))
+                    .glassPill()
             }
             .buttonStyle(.plain)
 
@@ -39,13 +39,15 @@ struct AccessBanner: View {
             } label: {
                 Text("Recheck")
                     .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.75))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .glassPill()
             }
             .buttonStyle(.plain)
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 13)
-        .background(.orange.opacity(0.16))
-        .glassCard(12)
+        .glassCard(12, tint: .orange.opacity(0.28))
     }
 }

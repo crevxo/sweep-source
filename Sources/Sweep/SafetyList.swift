@@ -75,8 +75,39 @@ enum SafetyList {
     /// not a recoverable mistake, and the space is never worth it.
     private static let protectedVendors: [String] = [
         "1password", "agilebits", "bitwarden", "keepassxc", "dashlane",
-        "lastpass", "enpass", "strongbox", "nordpass", "proton"
+        "lastpass", "enpass", "strongbox", "nordpass"
     ]
+
+    /// "Proton" is also an ordinary word in other software: PyTorch ships a proton_utils.py,
+    /// and matching it anywhere refused whole package caches. It counts as the vendor only as
+    /// a word of its own (Proton Pass, me.proton.pass) or joined to one of its products.
+    private static let protonProducts = ["pass", "mail", "vpn", "drive", "authenticator", "wallet", "calendar"]
+
+    /// Expects a lowercased path.
+    static func belongsToPasswordManager(_ path: String) -> Bool {
+        if protectedVendors.contains(where: { contains(path, $0) }) { return true }
+        // Runs per file during scans, and almost no path gets past this line.
+        guard contains(path, "proton") else { return false }
+        func isWordCharacter(_ character: Character) -> Bool {
+            character.isLetter || character.isNumber || character == "_"
+        }
+        var rest = path[...]
+        while let match = rest.range(of: "proton") {
+            let before = match.lowerBound == path.startIndex ? nil : path[path.index(before: match.lowerBound)]
+            let after = path[match.upperBound...]
+            let startsWord = before.map { !isWordCharacter($0) } ?? true
+            let endsWord = after.first.map { !isWordCharacter($0) } ?? true
+            if startsWord && endsWord { return true }
+            let product = after.drop { $0 == "_" }
+            if protonProducts.contains(where: { product.hasPrefix($0) }) { return true }
+            rest = after
+        }
+        return false
+    }
+
+    static let passwordReason = "password manager data"
+    static let userListReason = "on your protected list"
+    static let libraryReasons = Set(protectedFragments.map(\.reason))
 
     /// Extra paths the user has chosen to protect.
     static var userProtectedPaths: [String] {
@@ -144,9 +175,7 @@ enum SafetyList {
         }
 
         let lowered = caseSensitive ? trimmed.lowercased() : trimmed
-        for vendor in protectedVendors where contains(lowered, vendor) {
-            return "password manager data"
-        }
+        if belongsToPasswordManager(lowered) { return passwordReason }
 
         // Every fragment sits under a Library folder, and an ancestor of one is shorter than it.
         let asParent = trimmed + "/"
@@ -157,7 +186,7 @@ enum SafetyList {
             }
         }
 
-        if explicitlyProtects(key: path) { return "on your protected list" }
+        if explicitlyProtects(key: path) { return userListReason }
 
         return nil
     }
@@ -183,7 +212,7 @@ enum SafetyList {
         if structuralRoots.contains(trimmed) { return false }
 
         let lowered = trimmed.lowercased()
-        if protectedVendors.contains(where: { lowered.contains($0) }) { return true }
+        if belongsToPasswordManager(lowered) { return true }
         if fragmentKeys.contains(where: { containsFragment(trimmed, $0.key) }) { return true }
         return userProtectedKeys.contains { trimmed == $0 || trimmed.hasPrefix($0 + "/") }
     }
@@ -199,7 +228,7 @@ enum SafetyList {
         let parent = normalized.deletingLastPathComponent().resolvingSymlinksInPath().path
         if parent == "/Applications" || parent == "/Applications/Utilities" {
             let path = normalized.path.lowercased()
-            return !protectedVendors.contains(where: { path.contains($0) })
+            return !belongsToPasswordManager(path)
                 && !explicitlyProtects(normalized)
         }
         return !isProtected(normalized)

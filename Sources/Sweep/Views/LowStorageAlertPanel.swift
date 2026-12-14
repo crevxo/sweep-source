@@ -79,7 +79,7 @@ private struct LowStorageAlertView: View {
                             .foregroundStyle(.white)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 6)
-                            .background(Capsule().fill(Section.activity.accent))
+                            .glassPill(Section.activity.accent)
                     }
                     .buttonStyle(.plain)
 
@@ -89,7 +89,7 @@ private struct LowStorageAlertView: View {
                             .foregroundStyle(.white.opacity(0.7))
                             .padding(.horizontal, 12)
                             .padding(.vertical, 6)
-                            .background(Capsule().fill(.white.opacity(0.12)))
+                            .glassPill()
                     }
                     .buttonStyle(.plain)
                 }
@@ -97,8 +97,7 @@ private struct LowStorageAlertView: View {
         }
         .padding(13)
         .frame(width: 380, alignment: .leading)
-        .background(Color(hex: 0x1E1B3A))
-        .glassCard(16)
+        .glassPanel(16, color: Color(hex: 0x1E1B3A))
         .preferredColorScheme(.dark)
     }
 }

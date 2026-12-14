@@ -124,7 +124,6 @@ struct MenuBarView: View {
             }
             .padding(.horizontal, 9)
             .frame(height: Self.adviceHeight, alignment: .center)
-            .background(.white.opacity(0.07))
             .glassCard(9)
 
             TileRow {
@@ -198,14 +197,13 @@ struct MenuBarView: View {
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 9).padding(.vertical, 3)
-                            .background(Capsule().fill(.white.opacity(0.18)))
+                            .glassPill()
                     }
                     .buttonStyle(.plain)
                 }
             }
             .padding(.horizontal, 10)
             .frame(height: Self.memoryRowHeight)
-            .background(.white.opacity(0.07))
             .glassCard(10)
 
             Spacer(minLength: 0)
@@ -238,9 +236,7 @@ struct MenuBarView: View {
         dismiss()
 
         model.select(section)
-        NSApp.setActivationPolicy(.regular)
-        openWindow(id: "main")
-        NSApp.activate(ignoringOtherApps: true)
+        AppDelegate.showMainWindow()
     }
 }
 
@@ -325,7 +321,6 @@ private struct TrashTile: View {
         }
         .padding(10)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(.white.opacity(0.07))
         .glassCard(10)
     }
 }
@@ -379,15 +374,16 @@ private struct StatTile: View {
             if let action {
                 Button(action: action.1) {
                     Text(action.0)
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(Color(hex: 0x8BB8FF))
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 9).padding(.vertical, 3)
+                        .glassPill()
                 }
                 .buttonStyle(.plain)
             }
         }
         .padding(10)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(.white.opacity(0.07))
         .glassCard(10)
     }
 }
@@ -405,7 +401,7 @@ private struct MenuAction: View {
             }
             .foregroundStyle(.white)
             .padding(.horizontal, 11).padding(.vertical, 6)
-            .background(Capsule().fill(.white.opacity(0.14)))
+            .glassPill()
         }
         .buttonStyle(.plain)
     }

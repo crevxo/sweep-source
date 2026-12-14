@@ -52,7 +52,12 @@ struct CleanupEntry: Codable, Identifiable, Equatable {
 struct RestoreFailure: LocalizedError {
     var errorDescription: String? { message }
     let message: String
-    init(_ message: String) { self.message = message }
+    /// The path inside a folder, relative to it, that made the whole folder off limits.
+    let blockedBy: String?
+    init(_ message: String, blockedBy: String? = nil) {
+        self.message = message
+        self.blockedBy = blockedBy
+    }
 }
 
 struct CleanupProgress {

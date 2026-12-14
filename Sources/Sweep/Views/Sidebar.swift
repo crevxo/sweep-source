@@ -65,7 +65,7 @@ private struct SidebarRow: View {
             HStack(spacing: 13) {
                 Image(systemName: section.icon)
                     .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(isActive ? section.accent : .white.opacity(0.75))
+                    .foregroundStyle(.white.opacity(isActive ? 1 : 0.75))
                     .frame(width: 22)
 
                 Text(section.title)
@@ -77,12 +77,12 @@ private struct SidebarRow: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 15)
             .background {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(.white.opacity(isActive ? 0.14 : (hovering ? 0.07 : 0)))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .stroke(.white.opacity(isActive ? 0.18 : 0), lineWidth: 1)
-                    }
+                if isActive {
+                    Color.clear.glassCard(14, tint: .white.opacity(0.08))
+                } else {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(.white.opacity(hovering ? 0.07 : 0))
+                }
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 3)
@@ -95,22 +95,20 @@ private struct SidebarRow: View {
     }
 }
 
-/// The "how full is this Mac" bar at the bottom of the sidebar.
+/// Free space at the bottom of the sidebar. The bar fills with what is free, like the text under it.
 private struct DiskGauge: View {
     @Environment(AppModel.self) private var model
 
-    private var used: Int64 { max(0, model.totalSpace - model.freeSpace) }
     private var fraction: Double {
         guard model.totalSpace > 0 else { return 0 }
-        return Double(used) / Double(model.totalSpace)
+        return min(1, max(0, Double(model.freeSpace) / Double(model.totalSpace)))
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("MACINTOSH HD")
-                .font(.system(size: 9.5, weight: .bold))
-                .tracking(1.1)
-                .foregroundStyle(.white.opacity(0.45))
+            Text("Macintosh HD")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.55))
 
             GeometryReader { geo in
                 ZStack(alignment: .leading) {

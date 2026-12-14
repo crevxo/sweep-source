@@ -36,8 +36,7 @@ private struct ResultsHeader: View {
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.85))
                     .frame(width: 30, height: 30)
-                    .background(.white.opacity(0.10))
-                    .glassCard(9)
+                    .glassPill()
             }
             .buttonStyle(.plain)
             .help("Back to \(model.section.title)")
@@ -62,8 +61,7 @@ private struct ResultsHeader: View {
                     .foregroundStyle(.white.opacity(0.9))
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
-                    .background(.white.opacity(0.10))
-                    .glassCard(9)
+                    .glassPill()
             }
             .buttonStyle(.plain)
         }
@@ -247,10 +245,9 @@ private struct ItemRow: View {
                 }
                 Text(FileExplainer.explain(item.url).risk.label)
                     .font(.system(size: 10)).foregroundStyle(.white.opacity(0.5))
-                if item.isKeeper {
-                    Text("RECOMMENDED COPY")
-                        .font(.system(size: 9, weight: .bold))
-                        .tracking(0.55)
+                if item.isKeeper && !item.selected {
+                    Text("Suggested to keep")
+                        .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(model.section.accent.opacity(0.85))
                 }
             }
@@ -258,9 +255,8 @@ private struct ItemRow: View {
             Spacer()
 
             if item.permanentDelete {
-                Text("PERMANENT")
-                    .font(.system(size: 9, weight: .bold))
-                    .tracking(0.6)
+                Text("Permanent")
+                    .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(.orange.opacity(0.95))
             }
 
@@ -489,7 +485,7 @@ private struct SystemJunkPanel: View {
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.85))
                     .padding(.horizontal, 12).padding(.vertical, 6)
-                    .background(Capsule().fill(.white.opacity(0.14)))
+                    .glassPill()
             }
             .buttonStyle(.plain)
             .help("Needs your admin password")
@@ -549,7 +545,7 @@ private struct MaintenancePanel: View {
                             }
                         }
                         .frame(width: 58, height: 26)
-                        .background(Capsule().fill(.white.opacity(0.16)))
+                        .glassPill()
                     }
                     .buttonStyle(.plain)
                     .disabled(task.running)
@@ -589,9 +585,8 @@ struct ExplanationPopover: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             VStack(alignment: .leading, spacing: 4) {
-                Text("IF YOU REMOVE IT")
-                    .font(.system(size: 9, weight: .bold))
-                    .tracking(0.8)
+                Text("If you remove it")
+                    .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.tertiary)
                 Text(explanation.consequence)
                     .font(.system(size: 12.5))
@@ -621,12 +616,11 @@ struct ExplanationPopover: View {
 }
 
 struct EmptyResult: View {
+    @Environment(AppModel.self) private var model
     let text: String
     var body: some View {
-        VStack(spacing: 10) {
-            Image(systemName: "checkmark.seal.fill")
-                .font(.system(size: 34))
-                .foregroundStyle(.white.opacity(0.7))
+        VStack(spacing: 16) {
+            GlassCheckmark(accent: model.section.accent, size: 72)
             Text(text)
                 .font(.system(size: 14))
                 .foregroundStyle(.white.opacity(0.7))
@@ -682,25 +676,20 @@ private struct ActionBar: View {
                         .foregroundStyle(.white)
                         .padding(.horizontal, 30)
                         .padding(.vertical, 12)
-                        .background {
-                            Capsule().fill(
-                                canClean
-                                ? LinearGradient(colors: [model.section.accent, model.section.accent.opacity(0.72)],
-                                                 startPoint: .top, endPoint: .bottom)
-                                : LinearGradient(colors: [.white.opacity(0.12), .white.opacity(0.12)],
-                                                 startPoint: .top, endPoint: .bottom)
-                            )
-                        }
+                        .glassPill(canClean ? model.section.accent : nil)
                         .shadow(color: canClean ? model.section.accent.opacity(0.5) : .clear,
                                 radius: 14, y: 5)
             }
             .buttonStyle(.plain)
             .disabled(!canClean)
         }
-        .padding(.horizontal, 34)
-        .padding(.vertical, 18)
-        .background(.black.opacity(0.28))
-        .overlay(alignment: .top) { Divider().overlay(.white.opacity(0.10)) }
+        .padding(.leading, 24)
+        .padding(.trailing, 14)
+        .padding(.vertical, 12)
+        .glassCard(32)
+        .padding(.horizontal, 24)
+        .padding(.top, 10)
+        .padding(.bottom, 18)
         .confirmationDialog(
             confirmTitle,
             isPresented: $confirming,

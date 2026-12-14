@@ -15,7 +15,7 @@ struct DuplicateCompareView: View {
             HStack {
                 Text(group?.duplicateKind?.rawValue ?? "Compare files").font(.system(size: 26, weight: .semibold))
                 Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Done") { dismiss() }.buttonStyle(GlassButton()).keyboardShortcut(.cancelAction)
             }
             Text(group?.duplicateKind == .exact
                  ? "These files matched byte for byte when scanned. Choose which copies to remove."
@@ -43,7 +43,7 @@ struct DuplicateCompareView: View {
             if let item = items.first(where: { $0.id == selection.wrappedValue }) {
                 FileComparisonPreview(url: item.url, bytes: item.size)
                 Toggle("Select for removal", isOn: Binding(get: { item.selected }, set: { _ in model.toggleItem(groupID, item.id) }))
-                    .toggleStyle(.checkbox).tint(model.section.accent)
+                    .toggleStyle(GlassCheckboxToggle())
             }
         }
         .padding(16).frame(maxWidth: .infinity, alignment: .topLeading).glassCard(15)
@@ -69,6 +69,7 @@ private struct FileComparisonPreview: View {
             Text(FileUtils.displayPath(url)).font(.system(size: 10, design: .monospaced))
                 .foregroundStyle(.white.opacity(0.5)).lineLimit(2).textSelection(.enabled)
             Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                .buttonStyle(GlassButton())
         }
         .task(id: url) {
             thumbnail = nil; dimensions = ""; modified = ""

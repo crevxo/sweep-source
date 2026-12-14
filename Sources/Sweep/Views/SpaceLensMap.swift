@@ -109,7 +109,7 @@ private struct SpaceLensToolbar: View {
                         .font(.system(size: 11, weight: .bold))
                         .foregroundStyle(.white.opacity(0.85))
                         .frame(width: 28, height: 28)
-                        .glassCard(9)
+                        .glassPill()
                 }
                 .buttonStyle(.plain)
                 .help("Up one folder")
@@ -132,7 +132,7 @@ private struct SpaceLensToolbar: View {
                                 .foregroundStyle(.white.opacity(isLast ? 1 : 0.65))
                                 .padding(.horizontal, 11)
                                 .padding(.vertical, 6)
-                                .glassCard(8)
+                                .glassPill()
                         }
                         .buttonStyle(.plain)
                         .disabled(isLast)
@@ -502,7 +502,7 @@ private struct SpaceInspector: View {
             }
 
             if protected {
-                note(SafetyList.protectionReason(for: node.url) ?? "Protected. Sweep will not remove this.", icon: "lock.fill")
+                note("Sweep won't remove this: " + (SafetyList.protectionReason(for: node.url) ?? "protected"), icon: "lock.fill")
             } else if insideMarked != nil {
                 note("Already covered: the folder it is in is marked.", icon: "checkmark.circle")
             } else if !isApp {
@@ -551,17 +551,16 @@ private struct InspectorButton: View {
                 .foregroundStyle(.white.opacity(prominent || marked ? 1 : 0.85))
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 9)
-                .background(fill)
-                .glassCard(10)
+                .glassPill(fill)
         }
         .buttonStyle(.plain)
     }
 
-    private var fill: Color {
-        if marked { return Color(hex: 0xFF5F6D).opacity(0.45) }
-        if prominent { return model.section.accent.opacity(0.55) }
-        if destructive { return Color(hex: 0xFF5F6D).opacity(0.16) }
-        return .white.opacity(0.04)
+    private var fill: Color? {
+        if marked { return Color(hex: 0xFF5F6D) }
+        if prominent { return model.section.accent }
+        if destructive { return Color(hex: 0xFF5F6D).opacity(0.35) }
+        return nil
     }
 }
 

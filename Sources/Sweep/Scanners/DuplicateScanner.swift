@@ -9,16 +9,24 @@ enum DuplicateScanner {
     static let imageMinimumSize: Int64 = 80 * 1024
 
     static func scan(progress: @escaping ProgressReport) async -> [ScanGroup] {
-        await ScanWork.run { run(progress: progress) }
+        await ScanWork.run {
+            var collector = Collector()
+            FileUtils.walkHome(extraSkips: ["Developer"]) { label in
+                progress(label, -1)
+            } onFile: { url, values in
+                collector.add(url, values)
+            }
+            return collector.groups(progress: progress)
+        }
     }
 
-    private static func run(progress: @escaping ProgressReport) -> [ScanGroup] {
-        var bySize: [Int64: [URL]] = [:]
-        var images: [(url: URL, size: Int64)] = []
+    /// Takes files from a home walk. Separate from the walk so Smart Care can feed this and
+    /// the large-file scanner from one pass over the home folder instead of two.
+    struct Collector {
+        fileprivate var bySize: [Int64: [URL]] = [:]
+        fileprivate var images: [(url: URL, size: Int64)] = []
 
-        FileUtils.walkHome(extraSkips: ["Developer"]) { label in
-            progress(label, -1)
-        } onFile: { url, values in
+        mutating func add(_ url: URL, _ values: URLResourceValues) {
             guard let size = values.fileSize else { return }
 
             // Images are collected separately and at a lower threshold: a re-exported photo
@@ -32,45 +40,44 @@ enum DuplicateScanner {
             bySize[Int64(size), default: []].append(url)
         }
 
+        func groups(progress: @escaping ProgressReport) -> [ScanGroup] {
+            DuplicateScanner.groups(bySize: bySize, images: images, progress: progress)
+        }
+    }
+
+    private static func groups(bySize: [Int64: [URL]], images: [(url: URL, size: Int64)],
+                               progress: @escaping ProgressReport) -> [ScanGroup] {
         // Only sizes with more than one file can possibly contain duplicates.
-        let candidates = bySize.filter { $0.value.count > 1 }
-        var groups: [ScanGroup] = []
+        let candidates = bySize.filter { $0.value.count > 1 }.map { (size: $0.key, urls: $0.value) }
+
+        // Each size bucket is independent, so buckets are hashed in parallel. Reading is what
+        // takes the time, and an SSD serves several reads at once far faster than one by one.
+        let cancellation = ScanWork.cancellation
+        let counter = NSLock()
         var processed = 0
+        var matchesBySize = [[[URL]]](repeating: [], count: candidates.count)
+        matchesBySize.withUnsafeMutableBufferPointer { buffer in
+            DispatchQueue.concurrentPerform(iterations: candidates.count) { index in
+                guard cancellation?.isCancelled != true else { return }
+                let bucket = candidates[index]
+                buffer[index] = ScanWork.$cancellation.withValue(cancellation) {
+                    confirmedDuplicates(bucket.urls)
+                }
+                let done = counter.withLock { processed += 1; return processed }
+                progress("Comparing \(bucket.urls.count) files of \(formatBytes(bucket.size))",
+                         Double(done) / Double(max(1, candidates.count)) * 0.9)
+            }
+        }
+        if ScanWork.isCancelled { return [] }
+
+        var groups: [ScanGroup] = []
         /// Exact duplicates are reported first; the image pass must not list them again.
         var matchedPaths = Set<String>()
 
-        for (size, urls) in candidates {
-            if ScanWork.isCancelled { return [] }
-            processed += 1
-            progress("Comparing \(urls.count) files of \(formatBytes(size))",
-                     Double(processed) / Double(max(1, candidates.count)))
-
-            for matches in confirmedDuplicates(urls) {
+        for (index, bucket) in candidates.enumerated() {
+            for matches in matchesBySize[index] {
                 matches.forEach { matchedPaths.insert($0.path) }
-                // Keep the oldest copy — usually the original — and offer the rest.
-                let sorted = matches.sorted {
-                    (FileUtils.lastModified($0) ?? .distantPast) < (FileUtils.lastModified($1) ?? .distantPast)
-                }
-                guard let fingerprint = fingerprint(sorted[0]) else { continue }
-                let items = sorted.enumerated().map { index, url in
-                    ScanItem(
-                        name: url.lastPathComponent,
-                        url: url,
-                        size: size,
-                        detail: shortPath(url) + (index == 0 ? "  ·  keeping this one" : ""),
-                        selected: index > 0,
-                        isKeeper: index == 0,
-                        duplicateFingerprint: fingerprint
-                    )
-                }
-                groups.append(ScanGroup(
-                    name: sorted[0].lastPathComponent,
-                    icon: "doc.on.doc.fill",
-                    note: "\(matches.count) identical copies · \(formatBytes(size)) each",
-                    items: items,
-                    expanded: true,
-                    duplicateKind: .exact
-                ))
+                if let group = exactGroup(matches, size: bucket.size) { groups.append(group) }
             }
         }
 
@@ -83,6 +90,54 @@ enum DuplicateScanner {
         var results = Array(groups.prefix(150))
         results += imageGroups.sorted { $0.selectedTotal > $1.selectedTotal }.prefix(100)
         return results
+    }
+
+    /// One set of identical files. Copies made on APFS are often clones that share the same
+    /// storage, so removing a clone of the copy being kept frees almost nothing. Those start
+    /// unticked and say so. Clones of each other only free their space together, so they start
+    /// ticked as a set. A set made only of clones is not reported, since it takes no extra space.
+    static func exactGroup(_ matches: [URL], size: Int64) -> ScanGroup? {
+        // Keep the oldest copy — usually the original — and offer the rest.
+        let sorted = matches.sorted {
+            (FileUtils.lastModified($0) ?? .distantPast) < (FileUtils.lastModified($1) ?? .distantPast)
+        }
+        guard let fingerprint = fingerprint(sorted[0]) else { return nil }
+
+        let contentIDs = sorted.map(contentIdentifier)
+        if let first = contentIDs[0], contentIDs.allSatisfy({ $0 == first }) { return nil }
+        func sharesStorage(_ index: Int) -> Bool {
+            guard let id = contentIDs[index] else { return false }
+            return contentIDs.indices.contains { $0 != index && contentIDs[$0] == id }
+        }
+
+        let items = sorted.enumerated().map { index, url in
+            let keeperClone = index > 0 && contentIDs[index] != nil && contentIDs[index] == contentIDs[0]
+            return ScanItem(
+                name: url.lastPathComponent,
+                url: url,
+                size: size,
+                detail: shortPath(url) + (index == 0 ? "  ·  keeping this one"
+                    : keeperClone ? "  ·  shares storage with the copy being kept, so removing it frees almost nothing"
+                    : sharesStorage(index) ? "  ·  shares storage with another copy, so remove both to free the space" : ""),
+                selected: index > 0 && !keeperClone,
+                isKeeper: index == 0,
+                duplicateFingerprint: fingerprint
+            )
+        }
+        return ScanGroup(
+            name: sorted[0].lastPathComponent,
+            icon: "doc.on.doc.fill",
+            note: "\(matches.count) identical copies · \(formatBytes(size)) each",
+            items: items,
+            expanded: true,
+            duplicateKind: .exact
+        )
+    }
+
+    /// APFS gives a clone the same content identifier as the file it was cloned from, and no
+    /// other file can have it. Nil on volumes that do not support it.
+    static func contentIdentifier(_ url: URL) -> Int64? {
+        (try? url.resourceValues(forKeys: [.fileContentIdentifierKey]))?.fileContentIdentifier
     }
 
     // MARK: - Visually similar images

@@ -83,6 +83,20 @@ extension AnyTransition {
 
 // MARK: - Idle splash
 
+/// How much the home and scanning screens grow with the window. They are laid out for the
+/// pane at the default window size and grow at a fraction of the window's own growth, so a
+/// maximized window feels roomier rather than magnified.
+enum HeroScale {
+    static let baseSize = CGSize(width: 860, height: 640)
+    static let maxScale: CGFloat = 1.35
+    static let rate: CGFloat = 0.4
+
+    static func factor(for size: CGSize) -> CGFloat {
+        let growth = min(size.width / baseSize.width, size.height / baseSize.height) - 1
+        return min(maxScale, 1 + max(0, growth) * rate)
+    }
+}
+
 struct HeroView: View {
     @Environment(AppModel.self) private var model
     var heroShape: Namespace.ID
@@ -91,64 +105,52 @@ struct HeroView: View {
     @State private var tilt: CGSize = .zero
 
     var body: some View {
-        let section = model.section
+        GeometryReader { geo in
+            content(scale: HeroScale.factor(for: geo.size))
+        }
+    }
 
-        VStack(spacing: 0) {
+    private func content(scale: CGFloat) -> some View {
+        let section = model.section
+        let artSize = 300 * scale
+
+        return VStack(spacing: 0) {
                 Spacer()
 
-                HStack(spacing: 60) {
-                    HeroArt(section: section, tilt: tilt)
-                        .frame(width: 300, height: 300)
+                HStack(spacing: 60 * scale) {
+                    HeroArt(section: section, tilt: tilt, scale: scale)
+                        .frame(width: artSize, height: artSize)
                         .matchedGeometryEffect(id: "heroSquircle", in: heroShape)
                         .onContinuousHover(coordinateSpace: .local) { phase in
                             switch phase {
                             case .active(let point):
                                 tilt = CGSize(
-                                    width:  clamped((point.x / 300 - 0.5) * 2),
-                                    height: clamped((point.y / 300 - 0.5) * 2)
+                                    width:  clamped((point.x / artSize - 0.5) * 2),
+                                    height: clamped((point.y / artSize - 0.5) * 2)
                                 )
                             case .ended:
                                 tilt = .zero
                             }
                         }
 
-                    VStack(alignment: .leading, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 18 * scale) {
                         Text(section.headline)
-                            .font(.system(size: 52, weight: .semibold))
+                            .font(.system(size: 52 * scale, weight: .semibold))
                             .foregroundStyle(.white)
 
                         Text(section.blurb)
-                            .font(.system(size: 17))
+                            .font(.system(size: 17 * scale))
                             .foregroundStyle(.white.opacity(0.78))
-                            .frame(maxWidth: 340, alignment: .leading)
+                            .frame(maxWidth: 340 * scale, alignment: .leading)
                             .fixedSize(horizontal: false, vertical: true)
-
-                        VStack(alignment: .leading, spacing: 14) {
-                            ForEach(section.bullets, id: \.1) { icon, label in
-                                HStack(spacing: 13) {
-                                    ZStack {
-                                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                            .fill(section.accent.opacity(0.28))
-                                            .frame(width: 32, height: 32)
-                                        Image(systemName: icon)
-                                            .font(.system(size: 14, weight: .semibold))
-                                            .foregroundStyle(.white)
-                                    }
-                                    Text(label)
-                                        .font(.system(size: 16, weight: .semibold))
-                                        .foregroundStyle(.white)
-                                }
-                            }
-                        }
-                        .padding(.top, 8)
                     }
-                    .frame(width: 360, alignment: .leading)
+                    .frame(width: 360 * scale, alignment: .leading)
                 }
 
                 Spacer()
 
-            ScanButton()
-                .padding(.bottom, 42)
+            ScanButton(scale: scale)
+                .padding(.bottom, 42 * scale)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -165,6 +167,8 @@ struct HeroArt: View {
     var tilt: CGSize = .zero
     /// The idle screen breathes; the scanning screen sits still inside its progress ring.
     var floats: Bool = true
+    /// Multiplies every size and distance below, so the hero can grow with the window.
+    var scale: CGFloat = 1
 
     /// A timeline animation redraws every frame for as long as it exists, whether or not
     /// anyone is looking. Sweep lives in the menu bar with its window closed most of the
@@ -180,7 +184,7 @@ struct HeroArt: View {
             // used to stop the float dead and it never started again.
             TimelineView(.animation) { context in
                 let seconds = context.date.timeIntervalSinceReferenceDate
-                let bob = sin(seconds * 2 * .pi / 3.4) * 9
+                let bob = sin(seconds * 2 * .pi / 3.4) * 9 * scale
                 art(bob: bob)
             }
         } else {
@@ -193,42 +197,41 @@ struct HeroArt: View {
             // The bloom drifts the opposite way, which sells the depth.
             Circle()
                 .fill(section.accent.opacity(0.30))
-                .blur(radius: 60)
-                .frame(width: 260, height: 260)
-                .offset(x: tilt.width * -14, y: tilt.height * -10)
+                .blur(radius: 60 * scale)
+                .frame(width: 260 * scale, height: 260 * scale)
+                .offset(x: tilt.width * -14 * scale, y: tilt.height * -10 * scale)
 
             // Box and glyph live in one stack so they tilt, float and cast shadow as a single object.
             ZStack {
-                RoundedRectangle(cornerRadius: 62, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [
-                                .white.opacity(0.92),
-                                section.accent.opacity(0.85),
-                                section.accent.opacity(0.35)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 62, style: .continuous)
-                            .stroke(.white.opacity(0.5), lineWidth: 1.2)
-                    }
+                GlassPlate(shape: RoundedRectangle(cornerRadius: 62 * scale, style: .continuous),
+                           accent: section.accent, scale: scale)
 
                 // Sits a touch proud of the box so it catches the light as things move.
+                // Lit from the top, with a tight contact shadow and a long soft one in the
+                // section colour, and it moves further with the tilt than the plate does, so
+                // it reads as floating above the glass.
                 Image(systemName: section.icon)
-                    .font(.system(size: 74, weight: .medium))
-                    .foregroundStyle(.white)
-                    .shadow(color: .black.opacity(0.22), radius: 10, y: 4)
-                    .offset(x: tilt.width * 5, y: tilt.height * 4)
+                    .font(.system(size: 74 * scale, weight: .medium))
+                    .foregroundStyle(
+                        LinearGradient(
+                            colors: [.white, .white.opacity(0.78)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .shadow(color: .black.opacity(0.28), radius: 2 * scale, y: 2 * scale)
+                    .shadow(color: section.accent.opacity(0.9), radius: 14 * scale, y: 10 * scale)
+                    .offset(x: tilt.width * 9 * scale, y: tilt.height * 7 * scale)
             }
-            .frame(width: 190, height: 190)
+            .frame(width: 190 * scale, height: 190 * scale)
+            // One offscreen pass for the blurred glow and both shadows, instead of each
+            // being composited separately on every frame of the float.
+            .drawingGroup()
             .rotationEffect(.degrees(-8))
             .rotation3DEffect(.degrees(tilt.height * -11), axis: (x: 1, y: 0, z: 0), perspective: 0.6)
             .rotation3DEffect(.degrees(tilt.width * 13),   axis: (x: 0, y: 1, z: 0), perspective: 0.6)
-            .offset(x: tilt.width * 10, y: tilt.height * 7)
-            .shadow(color: section.accent.opacity(0.6), radius: 40, y: 18)
+            .offset(x: tilt.width * 10 * scale, y: tilt.height * 7 * scale)
+            .shadow(color: section.accent.opacity(0.6), radius: 40 * scale, y: 18 * scale)
         }
         .animation(.spring(response: 0.55, dampingFraction: 0.72), value: tilt)
         .offset(y: bob)
@@ -240,6 +243,7 @@ struct HeroArt: View {
 struct ScanButton: View {
     @Environment(AppModel.self) private var model
     @State private var hovering = false
+    var scale: CGFloat = 1
 
     var body: some View {
         let accent = model.section.accent
@@ -251,24 +255,11 @@ struct ScanButton: View {
         } label: {
             ZStack {
                 Circle()
-                    .fill(accent.opacity(0.35))
-                    .blur(radius: 26)
-                    .frame(width: 150, height: 150)
+                    .fill(accent.opacity(hovering ? 0.5 : 0.35))
+                    .blur(radius: 26 * scale)
+                    .frame(width: 150 * scale, height: 150 * scale)
 
-                Circle()
-                    .fill(
-                        LinearGradient(
-                            colors: [accent, accent.opacity(0.7)],
-                            startPoint: .top, endPoint: .bottom
-                        )
-                    )
-                    .frame(width: 118, height: 118)
-                    .overlay(Circle().stroke(.white.opacity(0.55), lineWidth: 1.5))
-                    .shadow(color: accent.opacity(0.7), radius: hovering ? 30 : 18, y: 6)
-
-                Text("Scan")
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(.white)
+                face(accent: accent)
             }
             .scaleEffect(hovering ? 1.045 : 1)
             .contentShape(Circle())
@@ -276,6 +267,39 @@ struct ScanButton: View {
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .animation(.spring(duration: 0.3), value: hovering)
+    }
+
+    private var label: some View {
+        Text("Scan")
+            .font(.system(size: 20 * scale, weight: .semibold))
+            .foregroundStyle(.white)
+    }
+
+    /// Liquid Glass tinted with the section colour on macOS 26 and later, so the button
+    /// matches the glass cards and refracts the glow behind it. Earlier systems keep the
+    /// solid gradient disc.
+    @ViewBuilder
+    private func face(accent: Color) -> some View {
+        if #available(macOS 26.0, *) {
+            label
+                .frame(width: 118 * scale, height: 118 * scale)
+                .glassEffect(.regular.tint(accent.opacity(0.55)).interactive(), in: Circle())
+                .shadow(color: accent.opacity(0.7), radius: (hovering ? 30 : 18) * scale, y: 6 * scale)
+        } else {
+            label
+                .frame(width: 118 * scale, height: 118 * scale)
+                .background {
+                    Circle()
+                        .fill(
+                            LinearGradient(
+                                colors: [accent, accent.opacity(0.7)],
+                                startPoint: .top, endPoint: .bottom
+                            )
+                        )
+                        .overlay(Circle().stroke(.white.opacity(0.55), lineWidth: 1.5 * scale))
+                        .shadow(color: accent.opacity(0.7), radius: (hovering ? 30 : 18) * scale, y: 6 * scale)
+                }
+        }
     }
 }
 
@@ -296,9 +320,15 @@ struct ScanningView: View {
     private var isVisible: Bool { activeState != .inactive }
 
     var body: some View {
+        GeometryReader { geo in
+            content(scale: HeroScale.factor(for: geo.size))
+        }
+    }
+
+    private func content(scale: CGFloat) -> some View {
         let accent = model.section.accent
 
-        VStack(spacing: 26) {
+        return VStack(spacing: 26 * scale) {
             HStack {
                 topControl
                 Spacer()
@@ -322,20 +352,20 @@ struct ScanningView: View {
                 ZStack {
                     Circle()
                         .fill(accent.opacity(0.16 + breathe * 0.14))
-                        .frame(width: 210, height: 210)
-                        .blur(radius: 45)
+                        .frame(width: 210 * scale, height: 210 * scale)
+                        .blur(radius: 45 * scale)
 
-                    HeroArt(section: model.section, floats: false)
-                        .frame(width: 230, height: 230)
+                    HeroArt(section: model.section, floats: false, scale: scale)
+                        .frame(width: 230 * scale, height: 230 * scale)
                         .matchedGeometryEffect(id: "heroSquircle", in: heroShape)
                         .scaleEffect(0.985 + breathe * 0.03)
                 }
             }
-            .frame(width: 230, height: 230)
+            .frame(width: 230 * scale, height: 230 * scale)
 
-            VStack(spacing: 14) {
+            VStack(spacing: 14 * scale) {
                 Text(title)
-                    .font(.system(size: 26, weight: .semibold))
+                    .font(.system(size: 26 * scale, weight: .semibold))
                     .foregroundStyle(.white)
 
                 ZStack(alignment: .leading) {
@@ -368,14 +398,14 @@ struct ScanningView: View {
                         }
                     }
                 }
-                .frame(width: 260, height: 6)
+                .frame(width: 260 * scale, height: 6 * scale)
 
                 Text(tick.label)
-                    .font(.system(size: 13))
+                    .font(.system(size: 13 * scale))
                     .foregroundStyle(.white.opacity(0.62))
                     .lineLimit(1)
                     .truncationMode(.middle)
-                    .frame(maxWidth: 420)
+                    .frame(maxWidth: 420 * scale)
                     // This label changes many times a second. Inherited animation cross-fades
                     // each change, so two file names render on top of each other mid-fade.
                     .transaction { $0.animation = nil }
@@ -422,8 +452,7 @@ struct ScanningView: View {
                 .foregroundStyle(.white.opacity(0.8))
                 .padding(.horizontal, 13)
                 .padding(.vertical, 8)
-                .background(.white.opacity(0.10))
-                .glassCard(9)
+                .glassPill()
         }
         .buttonStyle(.plain)
     }
@@ -447,9 +476,11 @@ struct CompletionView: View {
 
     var body: some View {
         let accent = model.section.accent
+        // With items left behind, the celebration shrinks so the explanations get the room.
+        let compact = !model.cleanupFailures.isEmpty
 
         VStack(spacing: 0) {
-            Spacer()
+            Spacer(minLength: 20)
 
             ZStack {
                 Circle()
@@ -457,27 +488,19 @@ struct CompletionView: View {
                     .blur(radius: 55)
                     .frame(width: 230, height: 230)
 
-                Circle()
-                    .fill(LinearGradient(colors: [accent, accent.opacity(0.6)],
-                                         startPoint: .top, endPoint: .bottom))
-                    .frame(width: 128, height: 128)
-                    .overlay(Circle().stroke(.white.opacity(0.5), lineWidth: 1.5))
-
-                Image(systemName: "checkmark")
-                    .font(.system(size: 54, weight: .bold))
-                    .foregroundStyle(.white)
-                    .scaleEffect(landed ? 1 : 0.4)
-                    .opacity(landed ? 1 : 0)
+                GlassCheckmark(accent: accent, size: compact ? 88 : 128, landed: landed)
             }
             .scaleEffect(landed ? 1 : 0.85)
+            // The glow may spill past its frame.
+            .frame(height: compact ? 92 : 230)
 
             // The headline is what was cleaned, Trash included. Leading with "0 KB freed" after
             // moving gigabytes to the Trash read as a failure; the subtitle says where it went,
             // and the card below handles getting the space back.
             Text(formatBytes(summary.freed))
-                .font(.system(size: 64, weight: .bold))
+                .font(.system(size: compact ? 48 : 64, weight: .bold))
                 .foregroundStyle(.white)
-                .padding(.top, 28)
+                .padding(.top, compact ? 12 : 28)
 
             Text(headlineCaption)
                 .font(.system(size: 17))
@@ -488,29 +511,19 @@ struct CompletionView: View {
                 .font(.system(size: 14))
                 .foregroundStyle(.white.opacity(0.62))
                 .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: 440)
-                .padding(.top, 16)
+                .padding(.top, compact ? 8 : 16)
 
-            if !model.cleanupFailures.isEmpty {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(Array(model.cleanupFailures.enumerated()), id: \.offset) { _, message in
-                            Text(message).font(.system(size: 12)).foregroundStyle(.orange)
-                        }
-                        ForEach(model.remainingAppFiles) { group in
-                            ForEach(group.items) { item in
-                                Button(FileUtils.displayPath(item.url)) {
-                                    NSWorkspace.shared.activateFileViewerSelecting([item.url])
-                                }
-                                .buttonStyle(.plain)
-                                .font(.system(size: 12))
-                            }
-                        }
-                    }
-                    .textSelection(.enabled)
+            if compact {
+                // Only scrolls when there is more than fits, so one short note sits naturally.
+                ViewThatFits(in: .vertical) {
+                    CleanupFailureList()
+                    ScrollView { CleanupFailureList() }
                 }
-                .frame(maxWidth: 480, maxHeight: 100)
-                .padding(.top, 12)
+                .frame(maxWidth: 480)
+                .padding(.top, 20)
+                .layoutPriority(1)
             }
 
             if summary.pendingInTrash > 0 {
@@ -541,7 +554,7 @@ struct CompletionView: View {
                         }
                         .padding(.horizontal, 20)
                         .padding(.vertical, 9)
-                        .background(Capsule().fill(.white.opacity(0.18)))
+                        .glassPill()
                     }
                     .buttonStyle(.plain)
                     .disabled(model.isEmptyingTrash)
@@ -549,7 +562,7 @@ struct CompletionView: View {
                 .padding(.horizontal, 26)
                 .padding(.vertical, 18)
                 .glassCard(14)
-                .padding(.top, 26)
+                .padding(.top, compact ? 20 : 26)
             } else {
                 // The before/after is the proof, so it gets its own card.
                 HStack(spacing: 0) {
@@ -563,10 +576,10 @@ struct CompletionView: View {
                 .padding(.horizontal, 26)
                 .padding(.vertical, 18)
                 .glassCard(14)
-                .padding(.top, 26)
+                .padding(.top, compact ? 20 : 26)
             }
 
-            Spacer()
+            Spacer(minLength: 20)
 
             Button {
                 model.returnToSectionHome()
@@ -576,14 +589,11 @@ struct CompletionView: View {
                     .foregroundStyle(.white)
                     .padding(.horizontal, 44)
                     .padding(.vertical, 13)
-                    .background {
-                        Capsule().fill(LinearGradient(colors: [accent, accent.opacity(0.72)],
-                                                      startPoint: .top, endPoint: .bottom))
-                    }
+                    .glassPill(accent)
                     .shadow(color: accent.opacity(0.5), radius: 16, y: 6)
             }
             .buttonStyle(.plain)
-            .padding(.bottom, 46)
+            .padding(.bottom, compact ? 28 : 46)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
@@ -605,6 +615,44 @@ struct CompletionView: View {
     }
 }
 
+/// What a clean left behind: the item, why it stayed, and what to do about it.
+private struct CleanupFailureList: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            // Remaining app files are already among the failures, each with its own button.
+            ForEach(Array(model.cleanupFailures.enumerated()), id: \.offset) { _, failure in
+                HStack(alignment: .top, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        if let name = failure.name {
+                            Text(name)
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(.orange)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                        Text(failure.explanation)
+                            .foregroundStyle(.white.opacity(0.9))
+                        if let next = failure.nextStep {
+                            Text(next).foregroundStyle(.white.opacity(0.68))
+                        }
+                    }
+                    .font(.system(size: 12))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+
+                    if let url = failure.revealURL {
+                        Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                            .buttonStyle(GlassButton())
+                    }
+                }
+            }
+        }
+    }
+}
+
 private struct FreeSpaceStat: View {
     let label: String
     let value: Int64
@@ -614,7 +662,6 @@ private struct FreeSpaceStat: View {
         VStack(spacing: 4) {
             Text(label)
                 .font(.system(size: 11, weight: .semibold))
-                .tracking(0.6)
                 .foregroundStyle(.white.opacity(0.45))
             Text(formatBytes(value))
                 .font(.system(size: 20, weight: .semibold))

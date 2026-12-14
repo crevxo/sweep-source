@@ -56,32 +56,34 @@ final class HealthHistoryTests: XCTestCase {
         XCTAssertFalse(HealthHistory.canGraph(crowded))
     }
 
-    func testCleanMarkersUseOneDotPerDayAndInterpolateAcrossSamplingGaps() {
-        let points: [HealthHistory.Point] = [
-            .init(date: date(1), score: 40), .init(date: date(3), score: 80), .init(date: date(4), score: 50)
-        ]
-        let markers = HealthHistory.cleanMarkers(points, dates: [
-            date(5), date(3, hour: 12), date(2, hour: 12), date(2), date(1).addingTimeInterval(-1)
-        ], calendar: calendar)
-        XCTAssertEqual(markers.map(\.date), [date(2), date(3, hour: 12)])
-        XCTAssertEqual(markers.map(\.score), [60, 65])
-        XCTAssertTrue(HealthHistory.cleanMarkers(points, dates: [], calendar: calendar).isEmpty)
-        XCTAssertTrue(HealthHistory.cleanMarkers([], dates: [date(2)], calendar: calendar).isEmpty)
+    func testTrendDropsBriefDipsAndKeepsOnlyRealReadings() {
+        let points = (0..<480).map {
+            HealthHistory.Point(date: date(1).addingTimeInterval(Double($0) * 3_600), score: $0 == 479 ? 88 : $0 % 10 == 5 ? 91 : 100)
+        }
+        let line = HealthHistory.trend(points)
+        XCTAssertLessThanOrEqual(line.count, 50)
+        XCTAssertEqual(line.first, points.first)
+        XCTAssertEqual(line.last, points.last)
+        XCTAssertTrue(line.dropLast().allSatisfy { $0.score == 100 })
+        XCTAssertTrue(line.allSatisfy(points.contains), "every drawn point must be a recorded reading")
+        XCTAssertEqual(line.map(\.date), line.map(\.date).sorted())
+        XCTAssertTrue(HealthHistory.trend([]).isEmpty)
     }
 
-    func testCleanDaysAtGraphEdgesStayOnTheLine() {
-        let points: [HealthHistory.Point] = [.init(date: date(1, hour: 12), score: 30), .init(date: date(2, hour: 12), score: 90)]
-        let markers = HealthHistory.cleanMarkers(points, dates: [date(1), date(2, hour: 23)], calendar: calendar)
-        XCTAssertEqual(markers.map(\.date), points.map(\.date))
-        XCTAssertEqual(markers.map(\.score), [30, 90])
+    func testPickingReturnsTheClosestPoint() {
+        let points: [HealthHistory.Point] = [.init(date: date(1), score: 40), .init(date: date(3), score: 80)]
+        XCTAssertEqual(HealthHistory.nearest(points, to: date(1, hour: 20)), points[0])
+        XCTAssertEqual(HealthHistory.nearest(points, to: date(2, hour: 4)), points[1])
+        XCTAssertNil(HealthHistory.nearest([], to: date(1)))
     }
 
-    func testCleanDaysUseTheLocalCalendarAcrossDaylightSavingTime() {
-        var local = calendar
-        local.timeZone = TimeZone(identifier: "America/New_York")!
-        let points: [HealthHistory.Point] = [.init(date: date(1), score: 50), .init(date: date(3), score: 50)]
-        let markers = HealthHistory.cleanMarkers(points, dates: [date(1, hour: 5), date(1, hour: 6), date(2, hour: 4)], calendar: local)
-        XCTAssertEqual(markers.map(\.date), [date(1, hour: 5)])
+    func testScoreRangeNeverZoomsPastTwentyPoints() {
+        func range(_ scores: Int...) -> ClosedRange<Double> {
+            HealthHistory.scoreRange(scores.map { .init(date: date(1), score: $0) })
+        }
+        XCTAssertEqual(range(100, 99), 80...100)
+        XCTAssertEqual(range(100, 40), 35...100)
+        XCTAssertEqual(range(0, 3), 0...20)
     }
 
     @MainActor

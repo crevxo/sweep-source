@@ -5,8 +5,8 @@ import Darwin
 struct HealthFactor: Identifiable {
     let id = UUID()
     var name: String
-    /// What the reading actually measures, for the info toggle on the health card. Written
-    /// to say what the number is and when it matters, not to reassure.
+    /// What the reading measures, for the info toggle on the health card. One plain line,
+    /// short enough not to wrap in half the card.
     var explanation: String = ""
     var icon: String
     /// What the user sees, e.g. "12 days since restart".
@@ -83,7 +83,7 @@ enum HealthMonitor {
         let storageScore = ramp(freeFraction, bad: 0.05, good: 0.25)
         factors.append(HealthFactor(
             name: "Free Storage",
-            explanation: "Space left on the drive. macOS uses free space for swap, updates and its own caches, so it needs headroom well before the disk is full. Under about 10%, updates fail and swap has nowhere to go.",
+            explanation: "macOS needs room for updates and memory.",
             icon: "internaldrive.fill",
             reading: "\(formatBytes(freeSpace)) free · \(Int(freeFraction * 100))%",
             score: storageScore,
@@ -99,7 +99,7 @@ enum HealthMonitor {
         let pressure = assessment.warmingUp ? level.value : max(assessment.pressureAverage, level.value * 0.5)
         factors.append(HealthFactor(
             name: "Memory Pressure",
-            explanation: "How hard macOS is working to find free memory, the same signal Activity Monitor graphs. Normal means apps fit in RAM. Warning means macOS is compressing memory and paging to disk to keep up. Critical means apps are being slowed to make room.",
+            explanation: "How hard your Mac is working to find memory.",
             icon: "memorychip.fill",
             reading: "\(level.label) · \(Int(memoryPressure * 100))% used",
             score: max(0, 1 - pressure * 0.85),
@@ -114,7 +114,7 @@ enum HealthMonitor {
         let swap = swapUsed()
         factors.append(HealthFactor(
             name: "Swap Used",
-            explanation: "Memory macOS moved onto the drive because RAM ran short. Reading it back is much slower than RAM, which is what makes switching apps feel sluggish. It drains when memory frees up or after a restart.",
+            explanation: "Memory moved to the drive when RAM runs short.",
             icon: "arrow.left.arrow.right",
             reading: swap == 0 ? "None" : "\(formatBytes(swap)) of \(Int((ram / gb).rounded())) GB RAM",
             score: ramp(Double(swap), bad: ram, good: 0.5 * gb, inverted: true),
@@ -128,7 +128,7 @@ enum HealthMonitor {
         // does not tank the score the moment it starts.
         factors.append(HealthFactor(
             name: "CPU Load",
-            explanation: "Processor use across all cores, averaged over the last minute. Short spikes are normal. Load that stays high with nothing running on purpose usually means a stuck process or a background task.",
+            explanation: "How busy the processor has been.",
             icon: "cpu.fill",
             reading: "\(Int(cpuLoad * 100))%" + (assessment.warmingUp ? " · observing" : " · \(Int(assessment.cpuAverage * 100))% avg"),
             // Full marks up to 70%: video, busy tabs and indexing all sit around half load
@@ -141,7 +141,7 @@ enum HealthMonitor {
         let thermal = thermalReading()
         factors.append(HealthFactor(
             name: "Thermals",
-            explanation: "macOS's own thermal state. Nominal and Fair are normal. Serious and Critical mean the Mac is slowing itself down to cool off, which costs performance until it does.",
+            explanation: "Fair is normal. Serious means it's slowing down.",
             icon: "thermometer.medium",
             reading: thermal.label,
             score: thermal.score,
@@ -154,7 +154,7 @@ enum HealthMonitor {
         let days = daysSinceBoot()
         factors.append(HealthFactor(
             name: "Since Restart",
-            explanation: "Time since the last restart, including sleep. Over days, apps leak memory and swap builds up, and only a restart fully clears both.",
+            explanation: "Restarting clears built-up memory.",
             icon: "clock.arrow.circlepath",
             reading: uptimeText(days),
             score: ramp(days, bad: 21, good: 5, inverted: true),
@@ -166,7 +166,7 @@ enum HealthMonitor {
         let smart = refreshSmart ? smartStatus() : (cachedSmart ?? (ok: true, label: "Checking…"))
         factors.append(HealthFactor(
             name: "Drive Health",
-            explanation: "The drive's own SMART self-check. Verified means it has not reported internal faults. It is an early warning, not a guarantee: a drive can report Verified right up until it fails.",
+            explanation: "The drive's own check for hardware faults.",
             icon: "checkmark.shield.fill",
             reading: smart.label,
             score: smart.ok ? 1 : 0,
@@ -177,7 +177,7 @@ enum HealthMonitor {
         if let backgroundItems {
             factors.append(HealthFactor(
                 name: "Startup Items",
-                explanation: "Apps and helpers set to launch at login. Each one adds to boot time and keeps using memory afterwards, whether or not you use it.",
+                explanation: "Apps that open by themselves when you log in.",
                 icon: "power",
                 reading: "\(backgroundItems) at login",
                 score: ramp(Double(backgroundItems), bad: 25, good: 6, inverted: true),

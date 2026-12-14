@@ -199,7 +199,7 @@ enum SafeFileOperations {
             }
             if let inspect {
                 try tree.forEachDescendant { relative in
-                    if let reason = inspect(relative) { throw RestoreFailure(reason) }
+                    if let reason = inspect(relative) { throw RestoreFailure(reason, blockedBy: relative) }
                 }
             }
             try validate(staged)

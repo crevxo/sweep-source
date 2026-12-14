@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 
 /// Where a group's items come from.
@@ -247,8 +248,58 @@ enum JunkScanner {
         await ScanWork.run { runRules(progress: progress) }
     }
 
+    /// Bundle identifier (lowercased) to name, for every app open right now.
+    static func runningApps() -> [String: String] {
+        var apps: [String: String] = [:]
+        for app in NSWorkspace.shared.runningApplications {
+            guard let id = app.bundleIdentifier?.lowercased() else { continue }
+            apps[id] = app.localizedName ?? id
+        }
+        return apps
+    }
+
+    /// Browsers keep their caches under their own folder rather than one named for the bundle.
+    static let browserOwners: [(fragment: String, bundleID: String)] = [
+        ("/Google/Chrome/", "com.google.chrome"),
+        ("/Microsoft Edge/", "com.microsoft.edgemac"),
+        ("/BraveSoftware/Brave-Browser/", "com.brave.browser"),
+        ("/Arc/User Data/", "company.thebrowser.browser"),
+        ("/Chromium/", "org.chromium.chromium"),
+        ("/Caches/Firefox/", "org.mozilla.firefox")
+    ]
+
+    /// Vendor folders directly inside ~/Library/Caches that hold a browser's main cache.
+    static let browserCacheFolders = [
+        "google": "com.google.chrome",
+        "microsoft edge": "com.microsoft.edgemac",
+        "bravesoftware": "com.brave.browser",
+        "arc": "company.thebrowser.browser",
+        "chromium": "org.chromium.chromium",
+        "firefox": "org.mozilla.firefox"
+    ]
+
+    /// The open app that owns this cache or saved state, if any. Removing a cache from under
+    /// a running app frees nothing for long, since it refills straight away, and some apps
+    /// misbehave until relaunched. So these start unticked and say why.
+    static func openOwner(of url: URL, running: [String: String]) -> String? {
+        var name = url.lastPathComponent.lowercased()
+        if name.hasSuffix(".savedstate") { name.removeLast(".savedstate".count) }
+        if let app = running[name] { return app }
+        if url.deletingLastPathComponent().lastPathComponent == "Caches",
+           let id = browserCacheFolders[name], let app = running[id] { return app }
+        for owner in browserOwners where (url.path + "/").contains(owner.fragment) {
+            if let app = running[owner.bundleID] { return app }
+        }
+        return nil
+    }
+
+    static func openNote(_ app: String) -> String {
+        "\(app) is open. Quit it first, or it refills this right away."
+    }
+
     private static func runRules(progress: @escaping ProgressReport) -> [ScanGroup] {
         var groups: [ScanGroup] = []
+        let running = runningApps()
 
         let all = rules
         for (index, rule) in all.enumerated() {
@@ -267,11 +318,13 @@ enum JunkScanner {
                     }
                     let childSizes = FileUtils.sizes(of: children, deadline: deadline)
                     for (child, size) in zip(children, childSizes) where size > 0 {
+                        let open = openOwner(of: child, running: running)
                         items.append(ScanItem(
                             name: prettyName(child),
                             url: child,
                             size: size,
-                            selected: rule.onByDefault,
+                            detail: open.map(openNote),
+                            selected: rule.onByDefault && open == nil,
                             permanentDelete: rule.permanentDelete
                         ))
                     }
@@ -280,12 +333,13 @@ enum JunkScanner {
                     guard FileUtils.exists(dir), !SafetyList.isProtected(dir) else { continue }
                     let size = FileUtils.size(of: dir, deadline: deadline)
                     guard size > 0 else { continue }
+                    let open = openOwner(of: dir, running: running)
                     items.append(ScanItem(
                         name: prettyName(dir),
                         url: dir,
                         size: size,
-                        detail: FileUtils.displayPath(dir),
-                        selected: rule.onByDefault,
+                        detail: open.map(openNote) ?? FileUtils.displayPath(dir),
+                        selected: rule.onByDefault && open == nil,
                         permanentDelete: rule.permanentDelete
                     ))
 

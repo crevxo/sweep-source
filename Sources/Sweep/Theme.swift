@@ -60,27 +60,6 @@ enum Section: String, CaseIterable, Identifiable {
         }
     }
 
-    var bullets: [(String, String)] {
-        switch self {
-        case .smartCare:
-            return [("gearshape.fill", "Junk & Leftovers"), ("bolt.fill", "Startup & Duplicates"), ("shippingbox.fill", "Big Apps & Files")]
-        case .cleanup:
-            return [("trash.fill", "System Junk"), ("hammer.fill", "Developer Junk"), ("trash.slash.fill", "Trash Bins")]
-        case .performance:
-            return [("power", "Login Items"), ("gearshape.2.fill", "Background Items"), ("wrench.and.screwdriver.fill", "Maintenance")]
-        case .duplicates:
-            return [("doc.on.doc.fill", "Exact Copies"), ("photo.stack.fill", "Same Photos"), ("checkmark.circle.fill", "Keeps One")]
-        case .applications:
-            return [("arrow.up.arrow.down", "Sorted by Size"), ("calendar", "Last Opened"), ("xmark.bin.fill", "Clean Uninstall")]
-        case .largeFiles:
-            return [("doc.fill", "Large Files"), ("hourglass", "Old Downloads"), ("film.fill", "Media")]
-        case .spaceLens:
-            return [("square.stack.3d.up.fill", "Folder Sizes"), ("arrow.down.right.circle.fill", "Drill Down"), ("percent", "Share of Disk")]
-        case .activity:
-            return [("heart.fill", "Mac Health"), ("chart.bar.fill", "Storage Cleared"), ("memorychip.fill", "Memory Watch")]
-        }
-    }
-
     /// Background gradient for the whole window.
     var gradient: [Color] {
         switch self {
@@ -155,31 +134,65 @@ extension Color {
     }
 }
 
-/// Frosted panel used for result rows and cards.
-struct GlassCard: ViewModifier {
-    var cornerRadius: CGFloat = 14
+/// The one glass surface behind every card, pill and panel, so the whole interface is cut from
+/// the same material. Liquid Glass on macOS 26 and later; earlier systems get a frosted look.
+struct GlassSurface<S: InsettableShape>: ViewModifier {
+    let shape: S
+    var tint: Color?
+    /// Reacts to the pointer and to presses. For controls, not for cards.
+    var interactive = false
 
     func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        // Every card, row and pill in the app goes through here, so this one switch is what
-        // moves the whole interface onto Liquid Glass on macOS 26 and later. Earlier systems
-        // keep the flat frosted look it replaces.
         if #available(macOS 26.0, *) {
             content
                 .clipShape(shape)
-                .glassEffect(.regular.tint(.white.opacity(0.03)), in: shape)
+                .glassEffect(.regular.tint(tint ?? .white.opacity(0.03)).interactive(interactive), in: shape)
         } else {
             content
-                .background(.white.opacity(0.08))
-                .overlay(shape.stroke(.white.opacity(0.12), lineWidth: 1))
+                .background(tint ?? .white.opacity(interactive ? 0.14 : 0.08))
+                .overlay(shape.strokeBorder(.white.opacity(interactive ? 0.22 : 0.12), lineWidth: 1))
                 .clipShape(shape)
         }
     }
 }
 
+/// Every button with a plain title. Buttons with a label of their own use `glassPill`.
+struct GlassButton: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+    var tint: Color?
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(.white)
+            .lineLimit(1)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6)
+            .glassPill(tint)
+            .opacity(isEnabled ? (configuration.isPressed ? 0.8 : 1) : 0.45)
+    }
+}
+
 extension View {
-    func glassCard(_ radius: CGFloat = 14) -> some View {
-        modifier(GlassCard(cornerRadius: radius))
+    func glassCard(_ radius: CGFloat = 14, tint: Color? = nil) -> some View {
+        modifier(GlassSurface(shape: RoundedRectangle(cornerRadius: radius, style: .continuous), tint: tint))
+    }
+
+    /// For alerts floating over the desktop. Without Liquid Glass to blur what is behind,
+    /// they need a solid colour to stay readable.
+    @ViewBuilder
+    func glassPanel(_ radius: CGFloat, color: Color) -> some View {
+        if #available(macOS 26.0, *) {
+            glassCard(radius, tint: color.opacity(0.75))
+        } else {
+            glassCard(radius, tint: color)
+        }
+    }
+
+    /// The shape of every button. A colour marks the main action; the rest stay clear.
+    func glassPill(_ tint: Color? = nil) -> some View {
+        modifier(GlassSurface(shape: Capsule(), tint: tint?.opacity(0.55), interactive: true))
+            .contentShape(Capsule())
     }
 
     /// For long lists of glass rows. Without a container every row is its own glass layer

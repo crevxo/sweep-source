@@ -214,7 +214,6 @@ final class ActivityStore {
         return records.filter { $0.date >= start }.reduce(0) { $0 + ($1.reclaimedBytes ?? 0) }
     }
 
-    var firstDate: Date? { records.last?.date }
 
     var lastMonthBytes: Int64 {
         let calendar = Calendar.current
