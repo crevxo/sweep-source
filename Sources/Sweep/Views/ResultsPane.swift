@@ -323,7 +323,8 @@ private struct SmartCareExtras: View {
                 jumpTo: .largeFiles
             )
         }
-        .padding(.top, 6)
+        // Both cards take the height of the taller one.
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -375,7 +376,7 @@ private struct SummaryCard: View {
             }
         }
         .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .glassCard(13)
     }
 }
