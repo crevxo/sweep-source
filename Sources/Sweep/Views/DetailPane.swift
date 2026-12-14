@@ -10,10 +10,14 @@ struct DetailPane: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if !model.hasFullDiskAccess {
-                AccessBanner()
-                    .padding(.horizontal, 30)
-                    .padding(.top, 52)
+            // One stack for every banner, so two showing at once never cover each other.
+            if model.hasBanner {
+                VStack(spacing: 10) {
+                    if model.updater.hasBanner { UpdateBanner() }
+                    if !model.hasFullDiskAccess { AccessBanner() }
+                }
+                .padding(.horizontal, 30)
+                .padding(.top, 52)
             }
 
             ZStack {
@@ -51,6 +55,7 @@ struct DetailPane: View {
         .animation(.spring(response: 0.45, dampingFraction: 0.85), value: model.completion)
         .animation(.spring(response: 0.45, dampingFraction: 0.85), value: model.cleaningSection)
         .animation(.easeInOut(duration: 0.3), value: model.hasFullDiskAccess)
+        .animation(.easeInOut(duration: 0.3), value: model.updater.hasBanner)
         .animation(.spring(response: 0.4, dampingFraction: 0.88), value: model.section)
         .task { model.refreshDiskNumbers() }
     }
@@ -336,7 +341,7 @@ struct ScanningView: View {
             // Same height whether or not there is a control, so the artwork never shifts.
             .frame(height: 33)
             .padding(.horizontal, 34)
-            .padding(.top, model.hasFullDiskAccess ? 46 : 18)
+            .padding(.top, model.hasBanner ? 18 : 46)
 
             Spacer()
 

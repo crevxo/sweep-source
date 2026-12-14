@@ -269,6 +269,8 @@ final class AppModel {
     private var scanTask: Task<Void, Never>?
 
     var hasFullDiskAccess: Bool = FileUtils.hasFullDiskAccess()
+    /// Whether anything is showing above the page, so titles know how much room to leave.
+    var hasBanner: Bool { updater.hasBanner || !hasFullDiskAccess }
 
     private var healthTrend = HealthTrend()
     var healthAssessment = HealthAssessment()

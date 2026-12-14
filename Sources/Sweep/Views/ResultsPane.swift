@@ -18,7 +18,7 @@ struct ResultsPane: View {
 
             ActionBar()
         }
-        .padding(.top, model.hasFullDiskAccess ? 46 : 18)
+        .padding(.top, model.hasBanner ? 18 : 46)
     }
 }
 

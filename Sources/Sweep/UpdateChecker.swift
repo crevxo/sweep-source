@@ -29,6 +29,7 @@ final class UpdateChecker {
     var available: Update?
     var stage: Stage = .idle
     var dismissed = false
+    var hasBanner: Bool { available != nil && !dismissed }
     @ObservationIgnored var canInstall: () -> Bool = { true }
     var isInstalling: Bool { stage == .downloading || stage == .installing }
 

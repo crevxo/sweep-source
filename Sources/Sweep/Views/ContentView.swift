@@ -26,14 +26,8 @@ struct ContentView: View {
             }
         }
         .ignoresSafeArea()
-        .overlay(alignment: .top) {
-            UpdateBanner()
-                .padding(.horizontal, 30)
-                .padding(.top, 14)
-        }
         .animation(.easeInOut(duration: 0.45), value: model.section)
         .animation(.spring(response: 0.5, dampingFraction: 0.9), value: model.isFocused)
-        .animation(.easeInOut(duration: 0.3), value: model.updater.available)
         .onAppear { model.surfaceAppeared() }
         .onDisappear { model.surfaceDisappeared() }
         .sheet(isPresented: $model.showingPermissions) {

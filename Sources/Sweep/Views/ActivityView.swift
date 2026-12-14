@@ -22,7 +22,7 @@ struct ActivityView: View {
             .padding(.horizontal, 30)
             .padding(.bottom, 26)
         }
-        .padding(.top, model.hasFullDiskAccess ? 46 : 18)
+        .padding(.top, model.hasBanner ? 18 : 46)
     }
 
     /// Two cards of equal width, both as tall as the taller one.
@@ -180,17 +180,15 @@ struct HealthHistoryGraph: View {
         let line = HealthHistory.daily(points)
         if let first = line.first, let last = line.last {
             let range = HealthHistory.scoreRange(line)
-            // Always the same 30 days wide, so the line starts partway along until there are
-            // enough days to fill it.
-            let start = HealthHistory.graphStart(endingOn: last.date)
-            let span = max(1, last.date.timeIntervalSince(start))
-            let picked = scrub.flatMap { HealthHistory.nearest(line, to: start.addingTimeInterval(span * $0)) }
+            // Fills the width with however many days there are, up to 30.
+            let span = max(1, last.date.timeIntervalSince(first.date))
+            let picked = scrub.flatMap { HealthHistory.nearest(line, to: first.date.addingTimeInterval(span * $0)) }
 
             VStack(spacing: 8) {
                 GeometryReader { proxy in
                     let size = proxy.size
                     let place = { (date: Date, score: Double) -> CGPoint in
-                        CGPoint(x: date.timeIntervalSince(start) / span * size.width,
+                        CGPoint(x: date.timeIntervalSince(first.date) / span * size.width,
                                 y: 2 + (range.upperBound - score) / (range.upperBound - range.lowerBound) * (size.height - 2))
                     }
                     let trace = Path { path in path.addLines(line.map { place($0.date, Double($0.score)) }) }
@@ -199,7 +197,7 @@ struct HealthHistoryGraph: View {
                         Path { path in
                             path.addPath(trace)
                             path.addLine(to: CGPoint(x: size.width, y: size.height))
-                            path.addLine(to: CGPoint(x: place(first.date, 0).x, y: size.height))
+                            path.addLine(to: CGPoint(x: 0, y: size.height))
                             path.closeSubpath()
                         }
                         .fill(color.opacity(0.2))
@@ -232,7 +230,7 @@ struct HealthHistoryGraph: View {
 
                 // The reading takes the hint's place, so nothing moves while dragging.
                 HStack {
-                    Text(start, format: .dateTime.month(.abbreviated).day())
+                    Text(first.date, format: .dateTime.month(.abbreviated).day())
                     Spacer()
                     if let picked {
                         (Text("\(picked.score)%").fontWeight(.semibold).foregroundColor(.white)

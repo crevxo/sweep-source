@@ -49,7 +49,7 @@ final class HealthHistory {
         canGraph(points) && daily(points, calendar: calendar).count > 1
     }
 
-    /// The first day on the graph, whether or not there are readings that old.
+    /// The oldest day the graph can show.
     nonisolated static func graphStart(endingOn day: Date, calendar: Calendar = .current) -> Date {
         calendar.date(byAdding: .day, value: 1 - graphDays, to: calendar.startOfDay(for: day)) ?? day
     }
