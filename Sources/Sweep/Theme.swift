@@ -64,7 +64,7 @@ enum Section: String, CaseIterable, Identifiable {
     var gradient: [Color] {
         switch self {
         case .smartCare:
-            return [Color(hex: 0x5B1E8C), Color(hex: 0x7B1FA2), Color(hex: 0x3A0F5C)]
+            return [Color(hex: 0x461F92), Color(hex: 0x6126AC), Color(hex: 0x240F55)]
         case .cleanup:
             return [Color(hex: 0x0E5F2E), Color(hex: 0x1B8A3A), Color(hex: 0x07331A)]
         case .performance:
@@ -85,7 +85,7 @@ enum Section: String, CaseIterable, Identifiable {
     /// Bright accent used for buttons, glows and highlights.
     var accent: Color {
         switch self {
-        case .smartCare:    return Color(hex: 0xC65CFF)
+        case .smartCare:    return Color(hex: 0xA96BFF)
         case .cleanup:      return Color(hex: 0x39D96B)
         case .performance:  return Color(hex: 0xFF7A3D)
         case .duplicates:   return Color(hex: 0xFF6B8F)
