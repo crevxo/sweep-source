@@ -524,4 +524,12 @@ final class SafetyRegressionTests: XCTestCase {
         let digest = SHA256.hash(data: try Data(contentsOf: script)).map { String(format: "%02x", $0) }.joined()
         XCTAssertEqual(digest, privilegedScriptSHA256, "Run ./build.sh to refresh the fingerprint.")
     }
+
+    func testTimeSavedCountsHiddenJunkMostAndTrashLeast() {
+        let time = { ActivityStore.timeByHand(kind: $0, items: 100) }
+        XCTAssertGreaterThan(time("System Junk"), time("Personal Files"))
+        XCTAssertGreaterThan(time("Personal Files"), time("Trash"))
+        XCTAssertEqual(time("Trash"), ActivityStore.timeByHand(kind: "Trash", items: 1))
+        XCTAssertEqual(ActivityStore.timeByHand(kind: "System Junk", items: 0), 0)
+    }
 }

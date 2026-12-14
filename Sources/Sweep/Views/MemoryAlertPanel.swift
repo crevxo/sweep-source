@@ -148,7 +148,7 @@ private struct MemoryAlertView: View {
                             .minimumScaleFactor(0.8)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 6)
-                            .glassPill(Color(hex: 0x8B7BFF))
+                            .glassPanelPill(Color(hex: 0x8B7BFF))
                     }
                     .buttonStyle(.plain)
                     .layoutPriority(1)

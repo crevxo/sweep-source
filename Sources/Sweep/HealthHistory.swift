@@ -13,6 +13,8 @@ final class HealthHistory {
     nonisolated static let pointLimit = 2_160
     nonisolated static let hour: TimeInterval = 3_600
     nonisolated static let retention: TimeInterval = 90 * 86_400
+    /// How far back the graph goes, today included.
+    nonisolated static let graphDays = 30
     nonisolated static let fileLimit = 256 * 1_024
 
     private(set) var points: [Point] = []
@@ -42,20 +44,28 @@ final class HealthHistory {
         return last.date.timeIntervalSince(first.date) >= 24 * hour
     }
 
-    /// The readings to draw: the middle one by score from each evenly spaced stretch of time,
-    /// so a brief dip does not read as noise. These are all real readings, never averages, so
-    /// the score shown for a point always matches how high it sits.
-    nonisolated static func trend(_ points: [Point], buckets: Int = 48) -> [Point] {
-        guard let first = points.first, let last = points.last, points.count > 2, buckets > 0 else { return points }
-        let span = last.date.timeIntervalSince(first.date)
-        guard span > 0 else { return [first] }
-        let stretches = Dictionary(grouping: points.dropFirst().dropLast()) {
-            Int($0.date.timeIntervalSince(first.date) / span * Double(buckets))
+    /// Whether there is a line to draw: at least two days within the graph's 30.
+    nonisolated static func hasLine(_ points: [Point], calendar: Calendar = .current) -> Bool {
+        canGraph(points) && daily(points, calendar: calendar).count > 1
+    }
+
+    /// The first day on the graph, whether or not there are readings that old.
+    nonisolated static func graphStart(endingOn day: Date, calendar: Calendar = .current) -> Date {
+        calendar.date(byAdding: .day, value: 1 - graphDays, to: calendar.startOfDay(for: day)) ?? day
+    }
+
+    /// One score for each of the last 30 days that has any, placed at the start of that day:
+    /// the middle reading by score, so a brief dip does not mark a whole day down. The last
+    /// day shows its latest reading, which is the score in the dial.
+    nonisolated static func daily(_ points: [Point], calendar: Calendar = .current) -> [Point] {
+        guard let latest = points.max(by: { $0.date < $1.date }) else { return [] }
+        let start = graphStart(endingOn: latest.date, calendar: calendar)
+        let days = Dictionary(grouping: points.filter { $0.date >= start }) { calendar.startOfDay(for: $0.date) }
+        var line = days.sorted { $0.key < $1.key }.map { day, readings in
+            Point(date: day, score: readings.map(\.score).sorted()[readings.count / 2])
         }
-        let middles = stretches.sorted { $0.key < $1.key }.map { _, readings in
-            readings.sorted { $0.score < $1.score }[readings.count / 2]
-        }
-        return [first] + middles + [last]
+        line[line.count - 1].score = latest.score
+        return line
     }
 
     /// The range the graph covers. It fits the readings, since most Macs live in the top
@@ -66,7 +76,7 @@ final class HealthHistory {
         return bottom...max(high, bottom + 20)
     }
 
-    /// The recorded reading closest to a moment.
+    /// The day closest to a moment.
     nonisolated static func nearest(_ points: [Point], to date: Date) -> Point? {
         points.min { abs($0.date.timeIntervalSince(date)) < abs($1.date.timeIntervalSince(date)) }
     }

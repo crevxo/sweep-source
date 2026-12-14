@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import Sweep
 
@@ -56,25 +57,62 @@ final class HealthHistoryTests: XCTestCase {
         XCTAssertFalse(HealthHistory.canGraph(crowded))
     }
 
-    func testTrendDropsBriefDipsAndKeepsOnlyRealReadings() {
-        let points = (0..<480).map {
-            HealthHistory.Point(date: date(1).addingTimeInterval(Double($0) * 3_600), score: $0 == 479 ? 88 : $0 % 10 == 5 ? 91 : 100)
-        }
-        let line = HealthHistory.trend(points)
-        XCTAssertLessThanOrEqual(line.count, 50)
-        XCTAssertEqual(line.first, points.first)
-        XCTAssertEqual(line.last, points.last)
-        XCTAssertTrue(line.dropLast().allSatisfy { $0.score == 100 })
-        XCTAssertTrue(line.allSatisfy(points.contains), "every drawn point must be a recorded reading")
-        XCTAssertEqual(line.map(\.date), line.map(\.date).sorted())
-        XCTAssertTrue(HealthHistory.trend([]).isEmpty)
+    func testGraphHasOneScorePerDay() {
+        let points: [HealthHistory.Point] = [
+            .init(date: date(1, hour: 9), score: 100), .init(date: date(1, hour: 10), score: 60), .init(date: date(1, hour: 11), score: 98),
+            .init(date: date(3, hour: 8), score: 70), .init(date: date(3, hour: 9), score: 90), .init(date: date(3, hour: 10), score: 95)
+        ]
+        let days = HealthHistory.daily(points, calendar: calendar)
+        // The dip on the first day does not decide it, and the last day is the latest reading.
+        XCTAssertEqual(days, [.init(date: date(1), score: 98), .init(date: date(3), score: 95)])
+        XCTAssertEqual(HealthHistory.nearest(days, to: date(1, hour: 20)), days[0])
+        XCTAssertEqual(HealthHistory.nearest(days, to: date(2, hour: 4)), days[1])
+        XCTAssertTrue(HealthHistory.daily([], calendar: calendar).isEmpty)
+
+        // Thirty days counting today: the 30th goes back to the 1st, the 31st drops it.
+        let edge: [HealthHistory.Point] = [.init(date: date(1, hour: 5), score: 50), .init(date: date(30, hour: 9), score: 90)]
+        XCTAssertEqual(HealthHistory.graphStart(endingOn: date(30, hour: 9), calendar: calendar), date(1))
+        XCTAssertEqual(HealthHistory.daily(edge, calendar: calendar).count, 2)
+        let later = edge + [.init(date: date(31, hour: 9), score: 80)]
+        XCTAssertEqual(HealthHistory.daily(later, calendar: calendar).map(\.score), [90, 80])
+        XCTAssertNil(HealthHistory.nearest([], to: date(1)))
+
+        // Back after more than a month away: old readings exist, but there is no line to draw.
+        XCTAssertTrue(HealthHistory.hasLine(edge, calendar: calendar))
+        XCTAssertFalse(HealthHistory.hasLine([edge[0], .init(date: date(40), score: 90)], calendar: calendar))
     }
 
-    func testPickingReturnsTheClosestPoint() {
-        let points: [HealthHistory.Point] = [.init(date: date(1), score: 40), .init(date: date(3), score: 80)]
-        XCTAssertEqual(HealthHistory.nearest(points, to: date(1, hour: 20)), points[0])
-        XCTAssertEqual(HealthHistory.nearest(points, to: date(2, hour: 4)), points[1])
-        XCTAssertNil(HealthHistory.nearest([], to: date(1)))
+    @MainActor
+    func testEveryMouseMoveScrubsAndLeavingStops() throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 100), styleMask: [.borderless], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        let view = ScrubView(frame: NSRect(x: 100, y: 0, width: 200, height: 100))
+        window.contentView?.addSubview(view)
+        var seen: [Double?] = []
+        view.onScrub = { seen.append($0) }
+        func event(_ type: NSEvent.EventType, _ x: CGFloat) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: 50), modifierFlags: [], timestamp: 0,
+                                             windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        }
+        for x in [100, 150, 151, 300] as [CGFloat] { view.mouseMoved(with: try event(.mouseMoved, x)) }
+        view.mouseDragged(with: try event(.leftMouseDragged, 390))
+        XCTAssertTrue(view.pointerHidden)
+        view.mouseUp(with: try event(.leftMouseUp, 390))
+        XCTAssertEqual(seen, [0, 0.25, 0.255, 1, 1, nil])
+        XCTAssertFalse(view.pointerHidden)
+
+        // With a margin, the strip beside the graph holds the first or last reading.
+        seen = []
+        view.margin = 20
+        for x in [105, 120, 200, 280, 295] as [CGFloat] { view.mouseMoved(with: try event(.mouseMoved, x)) }
+        XCTAssertEqual(seen, [0, 0, 0.5, 1, 1])
+
+        // The window is not on screen, which is how closing or minimizing it looks: the
+        // pointer has to come back without any event saying the mouse left.
+        XCTAssertTrue(view.pointerHidden)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.6))
+        XCTAssertFalse(view.pointerHidden)
+        XCTAssertEqual(seen.last, .some(nil))
     }
 
     func testScoreRangeNeverZoomsPastTwentyPoints() {

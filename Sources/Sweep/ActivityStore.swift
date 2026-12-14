@@ -223,11 +223,23 @@ final class ActivityStore {
             .reduce(0) { $0 + ($1.reclaimedBytes ?? 0) }
     }
 
-    /// Rough but honest: finding and checking each item by hand is the slow part, and every
-    /// session costs you the hunt for where the junk even lives.
     var timeSaved: TimeInterval {
-        records.reduce(0) { total, record in
-            total + 90 + Double(record.items) * 8
+        records.reduce(0) { $0 + Self.timeByHand(kind: $1.kind, items: $1.items) }
+    }
+
+    /// An estimate of doing the same clean by hand. What costs time is finding things, so it
+    /// depends on where they were: junk sits in hidden folders most people never open, and
+    /// each item has to be found, looked up and judged safe. Your own files are easy to find
+    /// and only need checking, and emptying the Trash is one click however full it is.
+    nonisolated static func timeByHand(kind: String, items: Int) -> TimeInterval {
+        guard items > 0 else { return 0 }
+        let count = Double(items)
+        switch kind {
+        case "System Junk":   return 90 + count * 30
+        case "Applications":  return 60 + count * 120   // hunting down what the app leaves behind
+        case "Startup Items": return 60 + count * 30
+        case "Trash":         return 10
+        default:              return 90 + count * 10
         }
     }
 

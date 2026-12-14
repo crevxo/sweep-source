@@ -111,10 +111,10 @@ private struct MacHealthCard: View {
                 HStack(alignment: .top, spacing: 28) {
                     VStack(alignment: .leading, spacing: 16) {
                         score
-                        if HealthHistory.canGraph(model.healthHistory.points) {
-                            // Readings are hourly, so the line finishes on the score in the dial above.
-                            HealthHistoryGraph(points: model.healthHistory.points + [.init(date: Date(), score: model.health.score)],
-                                               cleanDates: model.activity.records.map(\.date), color: color)
+                        // Readings are hourly, so the line finishes on the score in the dial above.
+                        let points = model.healthHistory.points + [.init(date: Date(), score: model.health.score)]
+                        if HealthHistory.hasLine(points) {
+                            HealthHistoryGraph(points: points, cleanDates: model.activity.records.map(\.date), color: color)
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -173,28 +173,25 @@ struct HealthHistoryGraph: View {
     let points: [HealthHistory.Point]
     let cleanDates: [Date]
     let color: Color
-    /// The reading under the mouse, while dragging or hovering.
-    @State var picked: HealthHistory.Point?
-    /// Whether this view has hidden the mouse. Hiding is counted by the system, so each hide
-    /// needs exactly one unhide or the pointer stays gone.
-    @State private var hidingPointer = false
+    /// How far along the graph the mouse is, from 0 to 1. Nil when it is elsewhere.
+    @State private var scrub: Double?
 
     var body: some View {
-        if let first = points.first, let last = points.last {
-            let line = HealthHistory.trend(points)
+        let line = HealthHistory.daily(points)
+        if let first = line.first, let last = line.last {
             let range = HealthHistory.scoreRange(line)
+            // Always the same 30 days wide, so the line starts partway along until there are
+            // enough days to fill it.
+            let start = HealthHistory.graphStart(endingOn: last.date)
+            let span = max(1, last.date.timeIntervalSince(start))
+            let picked = scrub.flatMap { HealthHistory.nearest(line, to: start.addingTimeInterval(span * $0)) }
 
             VStack(spacing: 8) {
                 GeometryReader { proxy in
                     let size = proxy.size
-                    let span = max(1, last.date.timeIntervalSince(first.date))
                     let place = { (date: Date, score: Double) -> CGPoint in
-                        CGPoint(x: date.timeIntervalSince(first.date) / span * size.width,
+                        CGPoint(x: date.timeIntervalSince(start) / span * size.width,
                                 y: 2 + (range.upperBound - score) / (range.upperBound - range.lowerBound) * (size.height - 2))
-                    }
-                    let pick = { (x: CGFloat) in
-                        let fraction = min(1, max(0, x / max(1, size.width)))
-                        picked = HealthHistory.nearest(line, to: first.date.addingTimeInterval(span * fraction))
                     }
                     let trace = Path { path in path.addLines(line.map { place($0.date, Double($0.score)) }) }
 
@@ -202,7 +199,7 @@ struct HealthHistoryGraph: View {
                         Path { path in
                             path.addPath(trace)
                             path.addLine(to: CGPoint(x: size.width, y: size.height))
-                            path.addLine(to: CGPoint(x: 0, y: size.height))
+                            path.addLine(to: CGPoint(x: place(first.date, 0).x, y: size.height))
                             path.closeSubpath()
                         }
                         .fill(color.opacity(0.2))
@@ -222,25 +219,20 @@ struct HealthHistoryGraph: View {
                                 .position(spot)
                         }
                     }
-                    .contentShape(Rectangle())
-                    .gesture(DragGesture(minimumDistance: 0)
-                        .onChanged { pick($0.location.x) }
-                        .onEnded { _ in if !hidingPointer { picked = nil } })
-                    .onContinuousHover { phase in
-                        if case .active(let location) = phase {
-                            hidePointer(true)
-                            pick(location.x)
-                        } else {
-                            hidePointer(false)
-                            picked = nil
-                        }
+                    // Glides from one day to the next instead of jumping.
+                    .animation(.easeOut(duration: 0.12), value: picked)
+                    // Reaches past the graph at both ends, so the first and last days can be
+                    // picked without slipping off the edge.
+                    .overlay {
+                        ScrubArea(margin: 20) { scrub = $0 }
+                            .padding(.horizontal, -20)
                     }
                 }
                 .frame(minHeight: 72, maxHeight: .infinity)
 
                 // The reading takes the hint's place, so nothing moves while dragging.
                 HStack {
-                    Text(first.date, format: .dateTime.month(.abbreviated).day())
+                    Text(start, format: .dateTime.month(.abbreviated).day())
                     Spacer()
                     if let picked {
                         (Text("\(picked.score)%").fontWeight(.semibold).foregroundColor(.white)
@@ -254,26 +246,15 @@ struct HealthHistoryGraph: View {
                 .foregroundStyle(.white.opacity(0.72))
                 .lineLimit(1)
             }
-            .onDisappear { hidePointer(false) }
-            // Closing or minimizing the window, or switching apps, from the keyboard never reports the mouse leaving.
-            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didMiniaturizeNotification)) { _ in hidePointer(false) }
-            .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { _ in hidePointer(false) }
-            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in hidePointer(false) }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Health history")
             .accessibilityValue("\(first.score)% on \(stamp(first.date)), \(last.score)% on \(stamp(last.date))")
         }
     }
 
-    private func hidePointer(_ hide: Bool) {
-        guard hide != hidingPointer else { return }
-        hidingPointer = hide
-        if hide { NSCursor.hide() } else { NSCursor.unhide() }
-    }
-
     private func stamp(_ date: Date) -> String {
-        let time = date.formatted(.dateTime.month(.abbreviated).day().hour().minute())
-        return cleanDates.contains { Calendar.current.isDate($0, inSameDayAs: date) } ? time + ", cleaned that day" : time
+        let day = date.formatted(.dateTime.month(.abbreviated).day())
+        return cleanDates.contains { Calendar.current.isDate($0, inSameDayAs: date) } ? day + " · cleaned" : day
     }
 }
 
@@ -417,7 +398,7 @@ private struct SpaceFreedCard: View {
                             .fontWeight(.medium)
                     }
                     .font(.system(size: 13))
-                    .help("Compared with finding and checking these files by hand")
+                    .help("An estimate of doing this by hand. Junk in hidden folders counts the most, since you would have to find it first.")
                 }
             }
         }

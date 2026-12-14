@@ -178,15 +178,21 @@ extension View {
         modifier(GlassSurface(shape: RoundedRectangle(cornerRadius: radius, style: .continuous), tint: tint))
     }
 
-    /// For alerts floating over the desktop. Without Liquid Glass to blur what is behind,
-    /// they need a solid colour to stay readable.
+    /// For alerts floating over the desktop. The system drops the tint from Liquid Glass in
+    /// any window that is not active, and these never are, so the colour is painted over the
+    /// glass instead. Earlier systems have no glass to blur what is behind, so it is solid.
     @ViewBuilder
     func glassPanel(_ radius: CGFloat, color: Color) -> some View {
         if #available(macOS 26.0, *) {
-            glassCard(radius, tint: color.opacity(0.75))
+            background(color.opacity(0.85)).glassCard(radius)
         } else {
             glassCard(radius, tint: color)
         }
+    }
+
+    /// The main button in a `glassPanel`, painted for the same reason.
+    func glassPanelPill(_ color: Color) -> some View {
+        background(color.opacity(0.9)).glassPill()
     }
 
     /// The shape of every button. A colour marks the main action; the rest stay clear.

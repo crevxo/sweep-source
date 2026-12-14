@@ -79,7 +79,7 @@ private struct LowStorageAlertView: View {
                             .foregroundStyle(.white)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 6)
-                            .glassPill(Section.activity.accent)
+                            .glassPanelPill(Section.activity.accent)
                     }
                     .buttonStyle(.plain)
 
