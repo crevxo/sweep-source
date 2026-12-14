@@ -6,6 +6,10 @@ cd "$(dirname "$0")/.."
 # Always pack a fresh build of the checked-out branch, never whatever an earlier build left in dist.
 echo "==> building $(git branch --show-current)"
 ./build.sh
+# Sweep only installs updates signed with the certificate in Signing, so never pack anything else.
+ROOT=$(openssl x509 -in Signing/sweep-signing.crt -noout -fingerprint -sha1 | cut -d= -f2 | tr -d :)
+codesign --verify --deep --strict -R="identifier \"com.santiago.sweep\" and certificate root = H\"$ROOT\"" dist/Sweep.app \
+    || { echo "not signed with Signing/sweep-signing.crt, so not packing it"; exit 1; }
 TOOLS=.build/dmgtools
 [ -x "$TOOLS/bin/dmgbuild" ] || { python3 -m venv "$TOOLS" && "$TOOLS/bin/pip" install -q dmgbuild; }
 WORK=$(mktemp -d)

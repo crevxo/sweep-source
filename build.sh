@@ -41,7 +41,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundleIdentifier</key><string>com.santiago.sweep</string>
     <key>CFBundleIconFile</key><string>Sweep</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>1.10.1</string>
+    <key>CFBundleShortVersionString</key><string>1.11.0</string>
     <key>CFBundleVersion</key><string>1</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
@@ -70,7 +70,8 @@ echo "==> signing"
 # Signing with a stable local certificate rather than ad-hoc, so macOS keeps the app's
 # Full Disk Access grant across rebuilds instead of dropping it every time.
 IDENTITY="Sweep Local Signing"
-if security find-identity -v -p codesigning | grep -q "$IDENTITY"; then
+# Listed without -v: a self-signed certificate signs fine without being marked as trusted.
+if security find-identity -p codesigning | grep -q "$IDENTITY"; then
     codesign --force --deep --options runtime --sign "$IDENTITY" "$APP"
 else
     echo "    (certificate missing — falling back to ad-hoc; FDA will need re-granting)"
