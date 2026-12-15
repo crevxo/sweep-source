@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ContentView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         @Bindable var model = model
@@ -28,6 +29,12 @@ struct ContentView: View {
         .ignoresSafeArea()
         .animation(.easeInOut(duration: 0.45), value: model.section)
         .animation(.spring(response: 0.5, dampingFraction: 0.9), value: model.isFocused)
+        .transaction { transaction in
+            if reduceMotion {
+                transaction.animation = nil
+                transaction.disablesAnimations = true
+            }
+        }
         .onAppear { model.surfaceAppeared() }
         .onDisappear { model.surfaceDisappeared() }
         .sheet(isPresented: $model.showingPermissions) {

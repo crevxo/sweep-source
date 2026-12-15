@@ -137,13 +137,20 @@ extension Color {
 /// The one glass surface behind every card, pill and panel, so the whole interface is cut from
 /// the same material. Liquid Glass on macOS 26 and later; earlier systems get a frosted look.
 struct GlassSurface<S: InsettableShape>: ViewModifier {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     let shape: S
     var tint: Color?
     /// Reacts to the pointer and to presses. For controls, not for cards.
     var interactive = false
 
     func body(content: Content) -> some View {
-        if #available(macOS 26.0, *) {
+        if reduceTransparency {
+            content
+                .background(tint ?? Color(white: interactive ? 0.26 : 0.16))
+                .background(Color(white: 0.16))
+                .clipShape(shape)
+                .overlay(shape.strokeBorder(.white.opacity(0.24), lineWidth: 1))
+        } else if #available(macOS 26.0, *) {
             content
                 .clipShape(shape)
                 .glassEffect(.regular.tint(tint ?? .white.opacity(0.03)).interactive(interactive), in: shape)
@@ -153,6 +160,27 @@ struct GlassSurface<S: InsettableShape>: ViewModifier {
                 .overlay(shape.strokeBorder(.white.opacity(interactive ? 0.22 : 0.12), lineWidth: 1))
                 .clipShape(shape)
         }
+    }
+}
+
+private struct PillHover: ViewModifier {
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovering = false
+
+    func body(content: Content) -> some View {
+        let active = enabled && hovering
+        content
+            .overlay {
+                Capsule().fill(.white.opacity(active ? 0.10 : 0))
+                    .overlay(Capsule().strokeBorder(.white.opacity(active ? 0.26 : 0), lineWidth: 1))
+                    .allowsHitTesting(false)
+            }
+            .offset(y: active && !reduceMotion ? -1 : 0)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: active)
+            // Keep the hit area stationary as the button lifts.
+            .contentShape(Capsule())
+            .onHover { hovering = $0 }
     }
 }
 
@@ -198,7 +226,7 @@ extension View {
     /// The shape of every button. A colour marks the main action; the rest stay clear.
     func glassPill(_ tint: Color? = nil) -> some View {
         modifier(GlassSurface(shape: Capsule(), tint: tint?.opacity(0.55), interactive: true))
-            .contentShape(Capsule())
+            .modifier(PillHover())
     }
 
     /// For long lists of glass rows. Without a container every row is its own glass layer

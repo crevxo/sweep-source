@@ -16,9 +16,17 @@ struct ResultsPane: View {
             }
             .frame(maxHeight: .infinity)
 
-            ActionBar()
+            if model.offersSystemJunk || !model.currentGroups.isEmpty ||
+                (model.section == .applications && !model.apps.isEmpty) ||
+                (model.section == .spaceLens && (!model.spaceNodes.isEmpty || !model.spaceMarked.isEmpty)) {
+                ActionBar()
+            }
         }
         .padding(.top, model.hasBanner ? 18 : 46)
+        .task(id: model.pendingCacheReview?.id) {
+            if let review = model.pendingCacheReview { await model.reviewCaches(review) }
+        }
+        .onDisappear { model.cancelCacheReview() }
     }
 }
 
@@ -28,6 +36,8 @@ private struct ResultsHeader: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
+        let total = model.foundTotal
+        let showAmount = total > 0 && [.smartCare, .cleanup, .largeFiles].contains(model.section)
         HStack(alignment: .firstTextBaseline) {
             Button {
                 model.returnToSectionHome()
@@ -39,16 +49,30 @@ private struct ResultsHeader: View {
                     .glassPill()
             }
             .buttonStyle(.plain)
+            .keyboardShortcut(.cancelAction)
             .help("Back to \(model.section.title)")
 
             VStack(alignment: .leading, spacing: 5) {
                 Text(model.section.headline)
-                    .font(.system(size: 30, weight: .semibold))
+                    .font(.system(size: showAmount ? 20 : 30, weight: .semibold))
                     .foregroundStyle(.white)
 
-                Text(subtitle)
-                    .font(.system(size: 13.5))
-                    .foregroundStyle(.white.opacity(0.68))
+                if showAmount {
+                    HStack(alignment: .firstTextBaseline, spacing: 9) {
+                        Text("≈ \(formatBytes(total))")
+                            .font(.system(size: 36, weight: .bold))
+                            .monospacedDigit()
+                            .foregroundStyle(.white)
+                        Text("found\(shareOfDrive(total))")
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.78))
+                    }
+                    .accessibilityElement(children: .combine)
+                } else {
+                    Text(subtitle(total))
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(.white.opacity(0.68))
+                }
             }
 
             Spacer()
@@ -64,40 +88,40 @@ private struct ResultsHeader: View {
                     .glassPill()
             }
             .buttonStyle(.plain)
+            .keyboardShortcut("r", modifiers: .command)
         }
         .padding(.horizontal, 34)
         .padding(.bottom, 20)
     }
 
     /// Says what the user gets, not what the scanner did.
-    private var subtitle: String {
+    private func subtitle(_ total: Int64) -> String {
         switch model.section {
         case .applications:
-            return "\(model.apps.count) apps taking up about \(formatBytes(model.foundTotal)) between them"
+            return "\(model.apps.count) apps taking up about \(formatBytes(total)) between them"
         case .spaceLens:
-            return "About \(formatBytes(model.foundTotal)) in this folder"
+            return "About \(formatBytes(total)) in this folder"
         case .performance:
             // Startup items are about what runs, not what they weigh.
             let count = model.currentGroups.reduce(0) { $0 + $1.items.count }
             return count == 0
-                ? "Nothing is set to launch behind your back"
-                : "\(count) item\(count == 1 ? "" : "s") starting up without being asked"
+                ? "Scan complete"
+                : "\(count) startup item\(count == 1 ? "" : "s")"
         case .duplicates:
-            return model.foundTotal > 0
+            return total > 0
                 ? "\(formatBytes(model.selectedTotal)) selected · similar pictures checked in a batch of up to 2,000"
-                : "No duplicate files found"
+                : "Scan complete"
         default:
-            guard model.foundTotal > 0 else { return "Nothing worth removing turned up" }
-            return "Estimated space: \(formatBytes(model.foundTotal))\(shareOfDrive)"
+            return "Scan complete"
         }
     }
 
     /// A gigabyte number means little on its own; a share of the drive means something.
-    private var shareOfDrive: String {
+    private func shareOfDrive(_ total: Int64) -> String {
         guard model.totalSpace > 0 else { return "" }
-        let percent = Double(model.foundTotal) / Double(model.totalSpace) * 100
+        let percent = Double(total) / Double(model.totalSpace) * 100
         guard percent >= 0.5 else { return "" }
-        return String(format: ", about %.0f%% of your drive", percent)
+        return String(format: " · about %.0f%% of your drive", percent)
     }
 }
 
@@ -111,16 +135,23 @@ private struct GroupsList: View {
             LazyVStack(spacing: 9) {
                 // First, because it is the one part of a clean that asks for a password, and
                 // the user should see it before pressing Clean rather than after scrolling.
-                if model.section == .cleanup || model.section == .smartCare {
+                if model.section == .smartCare { OpenCacheApps() }
+                if model.offersSystemJunk {
                     SystemJunkPanel()
                 }
 
-                if model.currentGroups.isEmpty && !(model.section == .cleanup || model.section == .smartCare) {
-                    EmptyResult(text: "Nothing to clean here. Your Mac is already tidy.")
+                if model.currentGroups.isEmpty {
+                    switch model.section {
+                    case .duplicates: EmptyResult(text: "No duplicates found")
+                    case .largeFiles: EmptyResult(text: "No files over 100 MB found")
+                    case .performance: EmptyResult(text: "No startup items found")
+                    default: EmptyResult(text: "No cleanup items found in your home folder")
+                    }
                 }
 
                 ForEach(model.currentGroups) { group in
                     GroupRow(group: group)
+                        .disabled(group.isAppCache && model.pendingCacheReview != nil)
                 }
 
                 if model.section == .smartCare {
@@ -142,6 +173,7 @@ private struct GroupRow: View {
     @Environment(AppModel.self) private var model
     let group: ScanGroup
     @State private var comparing = false
+    @State private var limit = 200
 
     var body: some View {
         VStack(spacing: 0) {
@@ -197,11 +229,12 @@ private struct GroupRow: View {
                 Divider().overlay(.white.opacity(0.10))
 
                 VStack(spacing: 0) {
-                    ForEach(group.items.prefix(200)) { item in
+                    ForEach(group.items.prefix(limit)) { item in
                         ItemRow(groupID: group.id, item: item, ownerRemoved: group.name.contains("Removed Apps"))
                     }
-                    if group.items.count > 200 {
-                        Text("+ \(group.items.count - 200) smaller items included")
+                    if group.items.count > limit {
+                        Button("Show more · \(group.items.count - limit) remaining") { limit += 200 }
+                            .buttonStyle(.plain)
                             .font(.system(size: 11.5))
                             .foregroundStyle(.white.opacity(0.45))
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -224,12 +257,14 @@ private struct ItemRow: View {
     var ownerRemoved: Bool = false
     @State private var hovering = false
     @State private var explaining = false
+    @State private var previewing = false
 
     var body: some View {
         HStack(spacing: 13) {
             Checkbox(state: item.selected ? .on : .off) {
                 model.toggleItem(groupID, item.id)
             }
+            .accessibilityLabel("Select \(item.name)")
             .padding(.leading, 28)
 
             VStack(alignment: .leading, spacing: 2) {
@@ -245,6 +280,10 @@ private struct ItemRow: View {
                 }
                 Text(FileExplainer.explain(item.url).risk.label)
                     .font(.system(size: 10)).foregroundStyle(.white.opacity(0.5))
+                if !item.selected && model.selectionMemory.remembers(item) {
+                    Text("Remembered · select to forget").font(.system(size: 11))
+                        .foregroundStyle(.white.opacity(0.72))
+                }
                 if item.isKeeper && !item.selected {
                     Text("Suggested to keep")
                         .font(.system(size: 10.5, weight: .semibold))
@@ -300,6 +339,26 @@ private struct ItemRow: View {
         .background(.white.opacity(hovering ? 0.05 : 0))
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
+        .focusable()
+        .onKeyPress(.space) {
+            guard !item.url.path.hasPrefix("/loginitem/") else { return .ignored }
+            previewing = true
+            return .handled
+        }
+        .contextMenu {
+            if !item.url.path.hasPrefix("/loginitem/") {
+                Button("Quick Look") { previewing = true }
+                Button("Leave unchecked on future scans") { model.rememberUnchecked(groupID, item.id) }
+            }
+        }
+        .sheet(isPresented: $previewing) {
+            VStack(alignment: .trailing) {
+                Button("Done") { previewing = false }.buttonStyle(GlassButton()).keyboardShortcut(.cancelAction)
+                FileComparisonPreview(url: item.url, bytes: item.size)
+            }
+            .padding(22).frame(width: 580).foregroundStyle(.white)
+            .background(BackgroundGradient(section: model.section))
+        }
     }
 }
 
@@ -409,12 +468,11 @@ private struct SystemJunkPanel: View {
                 trailing
             }
 
-            if case .ready = model.systemJunkStatus {
+            if model.systemSelection.measured != nil && model.systemJunkStatus != .working {
                 ForEach(model.systemJunk) { entry in
                     HStack(spacing: 11) {
-                        Checkbox(state: model.systemJunkSelected.contains(entry.key) ? .on : .off) {
-                            if model.systemJunkSelected.contains(entry.key) { model.systemJunkSelected.remove(entry.key) }
-                            else { model.systemJunkSelected.insert(entry.key) }
+                        Checkbox(state: model.systemSelection.keys.contains(entry.key) ? .on : .off) {
+                            model.systemSelection.toggle(entry.key)
                         }
                         .disabled(!model.includeSystemJunk)
                         Image(systemName: entry.bytes > 0 ? "doc.on.doc.fill" : "clock.arrow.circlepath")
@@ -619,15 +677,25 @@ struct ExplanationPopover: View {
 struct EmptyResult: View {
     @Environment(AppModel.self) private var model
     let text: String
+    var icon: String? = nil
+
     var body: some View {
-        VStack(spacing: 16) {
-            GlassCheckmark(accent: model.section.accent, size: 72)
+        VStack(spacing: 14) {
+            if let icon {
+                Image(systemName: icon)
+                    .font(.system(size: 32, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.78))
+                    .accessibilityHidden(true)
+            } else {
+                GlassCheckmark(accent: model.section.accent, size: 64)
+            }
             Text(text)
-                .font(.system(size: 14))
-                .foregroundStyle(.white.opacity(0.7))
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(.white)
+                .multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 70)
+        .padding(.vertical, 48)
     }
 }
 
@@ -636,39 +704,59 @@ struct EmptyResult: View {
 private struct ActionBar: View {
     @Environment(AppModel.self) private var model
     @State private var confirming = false
+    @State private var preview: CleanupPlan?
+    @State private var jobCheck: UUID?
     /// "job uses app" lines for the apps about to be uninstalled; read when the button is pressed.
     @State private var breakingJobs: [String] = []
 
     var body: some View {
+        let selection = selectionLabel
+        let enabled = canClean
         HStack(spacing: 16) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(selectionLabel)
+                Text(selection)
+                    .contentTransition(.numericText())
+                    .animation(.easeOut(duration: 0.18), value: selection)
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(.white)
                 Text(hint)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.white.opacity(0.55))
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.72))
             }
 
             Spacer()
 
+            Button("Preview") { preview = CleanupPlan.make(model) }
+                .buttonStyle(GlassButton())
+                .disabled(!enabled || jobCheck != nil)
+                .sheet(item: $preview) { CleanupPreview(plan: $0) }
+
             Button {
                 Sound.clickDown()
                 guard model.section == .applications else {
+                    model.excludeOpenCaches()
+                    guard canClean else { return }
                     breakingJobs = []
                     confirming = true
                     return
                 }
                 // Reading every job and its scripts takes a moment, so it stays off the main thread.
-                let apps = model.apps.filter { model.selectedApps.contains($0.id) }
+                let check = UUID()
+                jobCheck = check
+                let selection = model.selectedApps
+                let apps = model.apps.filter { selection.contains($0.id) }
                 Task {
-                    breakingJobs = await Task.detached(priority: .userInitiated) {
+                    let warnings = await Task.detached(priority: .userInitiated) {
                         let jobs = OrphanScanner.scheduledJobs()
                         return apps.flatMap { app in
                             OrphanScanner.jobsDepending(on: app.url, bundleID: app.bundleID, name: app.name,
                                                         own: app.leftovers, jobs: jobs).map { "\($0) uses \(app.name)" }
                         }
                     }.value
+                    guard jobCheck == check else { return }
+                    jobCheck = nil
+                    guard model.section == .applications, model.selectedApps == selection else { return }
+                    breakingJobs = warnings
                     confirming = true
                 }
             } label: {
@@ -677,12 +765,14 @@ private struct ActionBar: View {
                         .foregroundStyle(.white)
                         .padding(.horizontal, 30)
                         .padding(.vertical, 12)
-                        .glassPill(canClean ? model.section.accent : nil)
-                        .shadow(color: canClean ? model.section.accent.opacity(0.5) : .clear,
+                        .glassPill(enabled ? model.section.accent : nil)
+                        .shadow(color: enabled ? model.section.accent.opacity(0.5) : .clear,
                                 radius: 14, y: 5)
             }
             .buttonStyle(.plain)
-            .disabled(!canClean)
+            .disabled(!enabled || jobCheck != nil)
+            .onDisappear { jobCheck = nil }
+            .onChange(of: model.selectedApps) { jobCheck = nil }
         }
         .padding(.leading, 24)
         .padding(.trailing, 14)
@@ -713,10 +803,13 @@ private struct ActionBar: View {
     }
 
     /// System junk alone is enough to clean, even with nothing ticked in the list.
-    private var canClean: Bool { model.selectedCount > 0 || model.cleansSystemJunk }
+    private var canClean: Bool {
+        model.pendingCacheReview == nil && (!model.offersSystemJunk || model.systemJunkStatus != .working)
+            && (model.selectedCount > 0 || model.cleansSystemJunk)
+    }
 
     private var confirmTitle: String {
-        if model.selectedCount == 0 && model.cleansSystemJunk { return "Clean system junk?" }
+        if model.cleansSystemJunk { return systemConfirmation.title }
         let size = "\(model.selectedCount) selected item\(model.selectedCount == 1 ? "" : "s")"
         if model.deletePermanently && model.removalKind != .disable { return "Permanently erase \(size)?" }
         switch model.removalKind {
@@ -734,7 +827,13 @@ private struct ActionBar: View {
         }
     }
 
+    private var systemConfirmation: (title: String, button: String) {
+        CleanupWording.systemConfirmation(count: model.selectedCount, permanent: model.deletePermanently,
+                                          kind: model.removalKind)
+    }
+
     private var confirmButton: String {
+        if model.cleansSystemJunk { return systemConfirmation.button }
         switch model.removalKind {
         case .disable:   return "Disable"
         case .permanent: return "Erase Permanently"
@@ -745,7 +844,7 @@ private struct ActionBar: View {
 
     private var confirmMessage: String {
         guard model.cleansSystemJunk else { return listMessage }
-        let system = "System junk is deleted outright, since the Trash cannot hold files owned by macOS, and needs your admin password. macOS rebuilds it as needed."
+        let system = "System junk is permanently erased with administrator approval. It cannot be restored from Trash."
         return model.selectedCount == 0 ? system : listMessage + "\n\n" + system
     }
 
@@ -753,14 +852,17 @@ private struct ActionBar: View {
         let extra = breakingJobs.count > 6 ? ["and \(breakingJobs.count - 6) more"] : []
         let jobs = breakingJobs.isEmpty ? "" : "Scheduled jobs that may stop working:\n"
             + (breakingJobs.prefix(6) + extra).joined(separator: "\n") + "\n\n"
-        return jobs + CleanupWording.message(kind: model.removalKind, permanent: model.deletePermanently,
+        let names = model.section == .applications
+            ? model.apps.filter { model.selectedApps.contains($0.id) }.map(\.name) : []
+        let summary = names.prefix(5).joined(separator: ", ") + (names.count > 5 ? " and \(names.count - 5) more" : "")
+        return (names.isEmpty ? "" : "Uninstall \(summary)?\n\n") + jobs + CleanupWording.message(kind: model.removalKind, permanent: model.deletePermanently,
             permanentBytes: model.permanentSelectedTotal, everyCopy: model.deletesEveryCopyOfDuplicate,
             applications: model.section == .applications)
     }
 
     private var buttonLabel: String {
         switch model.section {
-        case .applications: return "Uninstall"
+        case .applications: return jobCheck == nil ? "Uninstall" : "Checking…"
         case .performance:  return "Disable"
         default:            return "Clean"
         }
@@ -768,29 +870,33 @@ private struct ActionBar: View {
 
     private var selectionLabel: String {
         let system = model.cleansSystemJunk
-        guard model.selectedCount > 0 else { return system ? "System junk" : "Nothing selected" }
-        let base = model.selectedTotal > 0 ? "≈\(formatBytes(model.selectedTotal)) selected" : "\(model.selectedCount) selected"
+        let count = model.selectedCount
+        guard count > 0 else { return system ? "System junk" : "Nothing selected" }
+        let bytes = model.selectedTotal
+        let base = bytes > 0 ? "≈\(formatBytes(bytes)) selected" : "\(count) selected"
         return system ? base + " + system junk" : base
     }
 
     /// Mirrors the confirmation, so the bar never promises something the dialog contradicts.
     private var hint: String {
-        if model.deletePermanently { return "Selected files and entire folders are permanently erased. Folder sizes are estimates." }
+        if model.deletesEveryCopyOfDuplicate { return "Every copy in at least one set is selected." }
+        if model.cleansSystemJunk && model.selectedCount == 0 { return "System files are erased permanently with administrator approval." }
+        if model.deletePermanently { return "Selected files and folders skip the Trash." }
         switch model.removalKind {
         case .permanent:
             return "These are already in the Trash. Cleaning erases them for good."
         case .mixed:
-            return "Mostly recoverable, but \(formatBytes(model.permanentSelectedTotal)) in the Trash will be erased for good."
+            return "\(formatBytes(model.permanentSelectedTotal)) in the Trash will be erased for good."
         case .disable:
-            return "Stops these from launching. Login items are unregistered; agents go to the Trash."
+            return "Login items are disabled. Agent files go to Trash."
         case .trash:
             switch model.section {
             case .applications: return "Removes the app plus its leftover support files."
-            case .duplicates:   return model.deletesEveryCopyOfDuplicate
-                ? "Every copy in a set is selected. None will remain."
-                : "Sweep recommends one copy, but you can select and remove any or all copies."
-            case .spaceLens:    return "Tick a folder to remove it. It goes to the Trash like everything else."
-            default:            return "Items stay recoverable in the Trash until you empty it."
+            case .duplicates:   return "Keep at least one copy of each file."
+            case .spaceLens:    return "Selected folders include everything inside."
+            default:            return model.cleansSystemJunk
+                ? "Selected files go to Trash. System junk is erased permanently."
+                : "You can restore items until you empty the Trash."
             }
         }
     }

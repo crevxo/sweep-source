@@ -50,7 +50,7 @@ struct DuplicateCompareView: View {
     }
 }
 
-private struct FileComparisonPreview: View {
+struct FileComparisonPreview: View {
     var url: URL
     var bytes: Int64
     @State private var thumbnail: NSImage?

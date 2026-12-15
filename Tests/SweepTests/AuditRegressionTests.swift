@@ -27,6 +27,19 @@ final class AuditRegressionTests: XCTestCase {
         return url
     }
 
+    func testCancelledCacheRefreshDoesNotSelectFiles() async throws {
+        let url = try file("cache")
+        let item = ScanItem(name: "Cache", url: url, size: 8, selected: false)
+        let owner = CacheOwner(id: "com.example", name: "Example", items: [item])
+        XCTAssertEqual(owner.refreshed().count, 1)
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await ScanWork.run { owner.refreshed() }
+        }
+        let updates = await task.value
+        XCTAssertTrue(updates.isEmpty)
+    }
+
     private func run(_ request: CleanupWorker.Request) -> CleanupWorker.Result {
         var request = request
         request.trashHome = directory
@@ -45,6 +58,20 @@ final class AuditRegressionTests: XCTestCase {
         request.trashHome = home
         XCTAssertEqual(CleanupWorker.run(request).removed, 0)
         XCTAssertEqual(try String(contentsOf: important), "original")
+    }
+
+    func testLastCopyLeavesDuplicateResultsButStaysOnDisk() throws {
+        let a = try file("a")
+        let b = try file("b")
+        let hash = try XCTUnwrap(DuplicateScanner.fingerprint(a))
+        let items = [ScanItem(name: "a", url: a, size: 8, selected: false, isKeeper: true, duplicateFingerprint: hash),
+                     ScanItem(name: "b", url: b, size: 8, selected: true, duplicateFingerprint: hash)]
+        let group = ScanGroup(name: "Copies", icon: "doc", items: items, duplicateKind: .exact)
+        let result = run(.init(groups: [group], permanent: true))
+        XCTAssertEqual(result.removed, 1)
+        XCTAssertTrue(result.groups.isEmpty)
+        XCTAssertTrue(FileUtils.exists(a))
+        XCTAssertFalse(FileUtils.exists(b))
     }
 
     func testChangedDuplicateAndReplacementAreKept() throws {
@@ -285,6 +312,55 @@ final class AuditRegressionTests: XCTestCase {
         ActivityStore.removePages(notIn: [kept], root: root)
         let left = try FileManager.default.contentsOfDirectory(atPath: root.path).sorted()
         XCTAssertEqual(left, [kept.uuidString + "-0.json", "unrelated.json"].sorted())
+    }
+
+    func testCacheReviewCanOnlyNarrowRemovalAndCountsSkippedPaths() throws {
+        let a = try file("Caches/com.open")
+        let b = try file("Caches/com.relaunch")
+        let items = [a, b].map { ScanItem(name: $0.lastPathComponent, url: $0, size: 8, selected: true) }
+        var groups = [ScanGroup(name: "Cache", icon: "x", items: items, isAppCache: true)]
+        ScanResults.excludeOpenCaches(&groups, running: ["com.open": "Open"])
+        ScanResults.excludeOpenCaches(&groups, running: [:])
+        let finished = expectation(description: "Skipped paths count toward total")
+        let result = run(.init(groups: groups, permanent: true, progress: { tick in
+            if tick.completed == 1 && tick.total == 1 { finished.fulfill() }
+        }, runningApps: { ["com.relaunch": "Reopened"] }))
+        wait(for: [finished], timeout: 1)
+        XCTAssertEqual(result.removed, 0)
+        XCTAssertEqual(result.entries.map(\.status), [.skipped])
+        XCTAssertTrue(FileUtils.exists(a) && FileUtils.exists(b))
+    }
+
+    func testQuitRefreshOnlySelectsOriginalCacheFiles() throws {
+        let url = try file("Caches/com.test")
+        let item = ScanItem(name: "Test", url: url, size: 8, selected: false)
+        let owner = CacheOwner(id: "com.test", name: "Test", items: [item])
+        try Data("after quit".utf8).write(to: url)
+        let updated = try XCTUnwrap(owner.refreshed()[item.id])
+        XCTAssertTrue(updated.selected)
+        XCTAssertEqual(updated.snapshots[url], FileSnapshot.read(url))
+        try FileManager.default.moveItem(at: url, to: directory.appending(path: "old"))
+        try file("Caches/com.test", text: "replacement")
+        XCTAssertTrue(owner.refreshed().isEmpty)
+    }
+
+    func testUndoRestoresAvailableItemsAndLeavesNewFilesAlone() throws {
+        let a = try file("source/a")
+        let b = try file("source/b")
+        let items = [a, b].map { ScanItem(name: $0.lastPathComponent, url: $0, size: 8, selected: true) }
+        let result = run(.init(groups: [ScanGroup(name: "Files", icon: "doc", items: items)]))
+        let available = try XCTUnwrap(result.entries.first { $0.originalPath == a.path })
+        try file("source/b", text: "new")
+        let restored = CleanupEntry.restoreBatch(result.entries + [CleanupEntry(originalPath: "/gone", status: .erased)])
+        XCTAssertEqual(restored.restored, [available.id])
+        let conflict = try XCTUnwrap(result.entries.first { $0.originalPath == b.path })
+        XCTAssertTrue(try XCTUnwrap(restored.failures[conflict.id]).contains("already exists"))
+        XCTAssertTrue(restored.unavailable.isEmpty)
+        let missing = CleanupEntry.restoreBatch([available])
+        XCTAssertTrue(missing.unavailable.contains(available.id))
+        XCTAssertTrue(try XCTUnwrap(missing.failures[available.id]).contains("backup"))
+        XCTAssertEqual(try String(contentsOf: a), "original")
+        XCTAssertEqual(try String(contentsOf: b), "new")
     }
 
     func testTrashAndRestorePreserveRecordedIdentity() throws {
@@ -570,6 +646,24 @@ final class AuditRegressionTests: XCTestCase {
         XCTAssertEqual(store.records[0].entries?.count, 5)
         await store.markRestored(result.entries[2004].id)
         XCTAssertEqual(store.pendingTrashBytes, 2004)
+        await store.markRestored([result.entries[0].id, result.entries[1000].id, result.entries[2004].id])
+        XCTAssertEqual(store.pendingTrashBytes, 2002)
+        await store.loadDetails(id, page: 1)
+        XCTAssertEqual(store.records.first?.entries?.first?.status, .restored)
+        let conflict = result.entries[1001].id
+        let missing = result.entries[1002].id
+        await store.recordRestore(.init(failures: [conflict: "Name conflict", missing: "Gone"], unavailable: [missing]))
+        await store.loadDetails(id, page: 0)
+        await store.loadDetails(id, page: 1)
+        let page = try XCTUnwrap(store.records.first?.entries)
+        XCTAssertEqual(page[1].message, "Name conflict")
+        XCTAssertTrue(page[1].canRestore)
+        XCTAssertEqual(page[2].status, .unavailable)
+        XCTAssertFalse(page[2].canRestore)
+        XCTAssertEqual(store.pendingTrashBytes, 2001)
+        await store.markRestored(conflict)
+        XCTAssertNil(store.records.first?.entries?[1].message)
+        XCTAssertEqual(store.pendingTrashBytes, 2000)
     }
 
     @MainActor

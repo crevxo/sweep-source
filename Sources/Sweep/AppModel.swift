@@ -10,6 +10,7 @@ final class AppModel {
             // The finish screen belongs to the section that did the cleaning. Without this it
             // follows the user into every other tool, hiding whatever is actually there.
             guard oldValue != section else { return }
+            cancelCacheReview()
             completion = nil
         }
     }
@@ -170,16 +171,11 @@ final class AppModel {
 
     var systemJunk: [PrivilegedHelper.Entry] = []
     var systemJunkStatus: SystemJunkStatus = .idle
-    var systemJunkSelected: Set<String> = []
+    var systemSelection = SystemJunkSelection()
 
     var systemJunkTotal: Int64 {
-        systemJunk.filter { systemJunkSelected.contains($0.key) }.reduce(0) { $0 + $1.bytes }
+        systemJunk.filter { systemSelection.keys.contains($0.key) }.reduce(0) { $0 + $1.bytes }
     }
-
-    /// Caches and archived logs regenerate, so they are safe defaults. Document versions are
-    /// your old drafts and snapshots are macOS's business: both start unticked, in line with
-    /// everything else that holds real content.
-    static let systemJunkSafeDefaults: Set<String> = ["system-caches", "system-logs", "rotated-logs"]
 
     /// Whether Clean in Cleanup and Smart Care also clears system junk. It rides along with
     /// the main Clean so there is one button and one password prompt, at the moment of
@@ -188,15 +184,10 @@ final class AppModel {
         didSet { UserDefaults.standard.set(includeSystemJunk, forKey: "sweep.includeSystemJunk") }
     }
 
-    /// What Clean would pass to the helper: the ticked categories once sizes have been
-    /// checked, the safe defaults otherwise.
-    var systemJunkCleanKeys: [String] {
-        if case .ready = systemJunkStatus { return Array(systemJunkSelected) }
-        return Array(Self.systemJunkSafeDefaults)
-    }
+    var systemJunkCleanKeys: [String] { systemSelection.keys.sorted() }
 
     var cleansSystemJunk: Bool {
-        guard section == .cleanup || section == .smartCare, includeSystemJunk else { return false }
+        guard offersSystemJunk, includeSystemJunk else { return false }
         if case .working = systemJunkStatus { return false }
         return !systemJunkCleanKeys.isEmpty
     }
@@ -206,9 +197,7 @@ final class AppModel {
         Task {
             do {
                 systemJunk = try await PrivilegedHelper.measure()
-                systemJunkSelected = Set(
-                    systemJunk.filter { $0.bytes > 0 && Self.systemJunkSafeDefaults.contains($0.key) }.map(\.key)
-                )
+                systemSelection.refresh(available: Set(systemJunk.map(\.key)))
                 systemJunkStatus = .ready
             } catch PrivilegedHelper.Failure.cancelled {
                 systemJunkStatus = .cancelled
@@ -222,7 +211,7 @@ final class AppModel {
     var apps: [AppEntry] = []
     var spaceNodes: [SpaceNode] = []
     var spacePath: [URL] = [FileUtils.home]
-    var spaceGrowth: SpaceGrowth.Comparison?
+    var spaceTimeline: SpaceGrowth.Timeline?
     /// Marked for removal, keyed by path. Kept apart from `spaceNodes` so marks survive
     /// moving between folders; they used to vanish silently the moment you opened one.
     var spaceMarked: [URL: SpaceNode] = [:]
@@ -247,7 +236,14 @@ final class AppModel {
     private var scanGeneration: [Section: UUID] = [:]
 
     /// Set when a clean finishes, which swaps the whole pane for the finish screen.
-    var completion: CleanupSummary? = nil
+    var completion: CleanupSummary? = nil {
+        didSet {
+            undoEntries = []
+            undoNote = nil
+        }
+    }
+    private(set) var undoEntries: [CleanupEntry] = []
+    private(set) var undoNote: String?
     /// Trash deletion can take minutes when it contains many small files. Keep it off the
     /// main actor and expose one shared state so every button stays responsive and disabled.
     var isEmptyingTrash = false
@@ -459,7 +455,11 @@ final class AppModel {
         case .spaceLens:
             return spaceMarked.values.reduce(0) { $0 + $1.size }
         case .applications:
-            return apps.filter { selectedApps.contains($0.id) }.reduce(0) { $0 + $1.totalSize - (keepAppSettings ? $1.settingsSize : 0) }
+            return apps.reduce(into: Int64(0)) { total, app in
+                if selectedApps.contains(app.id) {
+                    total += app.totalSize - (keepAppSettings ? app.settingsSize : 0)
+                }
+            }
         default:
             return currentGroups.reduce(0) { $0 + $1.selectedTotal }
         }
@@ -483,19 +483,23 @@ final class AppModel {
         if section == .performance { return .disable }
         if section == .applications { return .trash }
 
-        let selected = currentGroups.flatMap { $0.items }.filter(\.selected)
-        guard !selected.isEmpty else { return .trash }
-
-        let permanent = selected.filter(\.permanentDelete).count
-        if permanent == 0 { return .trash }
-        if permanent == selected.count { return .permanent }
-        return .mixed
+        var hasPermanent = false
+        var hasTrash = false
+        for group in currentGroups {
+            for item in group.items where item.selected {
+                if item.permanentDelete { hasPermanent = true } else { hasTrash = true }
+                if hasPermanent && hasTrash { return .mixed }
+            }
+        }
+        return hasPermanent ? .permanent : .trash
     }
 
     var permanentSelectedTotal: Int64 {
-        currentGroups.flatMap { $0.items }
-            .filter { $0.selected && $0.permanentDelete }
-            .reduce(0) { $0 + $1.size }
+        currentGroups.reduce(into: Int64(0)) { total, group in
+            for item in group.items where item.selected && item.permanentDelete {
+                total += item.size
+            }
+        }
     }
 
     /// Login items weigh nothing on disk, so the Clean button keys off count, not bytes.
@@ -503,17 +507,20 @@ final class AppModel {
         switch section {
         case .spaceLens:    return spaceMarked.count
         case .applications: return selectedApps.count
-        default:            return currentGroups.reduce(0) { $0 + $1.items.filter(\.selected).count }
+        default:            return currentGroups.reduce(0) { $0 + $1.items.lazy.filter(\.selected).count }
         }
     }
 
     // MARK: - Scanning
+
+    var offersSystemJunk: Bool { section == .smartCare || section == .cleanup }
 
     func scan() {
         let target = section
         guard target != .activity, !isCleaning, restoringEntry == nil, !updater.isInstalling else { return }
         // One at a time. A second scan started elsewhere would fight this one for the disk.
         guard scanningSection == nil || scanningSection == target else { return }
+        cancelCacheReview()
         let generation = UUID()
         scanGeneration[target] = generation
         completion = nil
@@ -526,14 +533,17 @@ final class AppModel {
         scanTask = Task { [self] in
             await previous?.value
             guard !Task.isCancelled, scanGeneration[target] == generation else { return }
-            // Smart Care runs three scans back to back, so each one owns a slice of the bar.
+            let feed = ScanWork.ProgressFeed<ScanTick>()
+            let observer = feed.observe { [weak self] tick in
+                guard let self, self.scanGeneration[target] == generation,
+                      case .scanning = self.state(target) else { return }
+                self.states[target] = .scanning(tick)
+            }
+            defer { feed.finish(); observer.cancel() }
             func report(_ start: Double = 0, _ span: Double = 1) -> ProgressReport {
-                { [weak self] label, fraction in
-                    Task { @MainActor in
-                        guard let self, self.scanGeneration[target] == generation, case .scanning = self.state(target) else { return }
-                        let overall = fraction < 0 ? -1 : start + fraction * span
-                        self.states[target] = .scanning(ScanTick(label: label, fraction: overall))
-                    }
+                { label, fraction in
+                    let overall = fraction < 0 ? -1 : start + fraction * span
+                    feed.send(ScanTick(label: label, fraction: overall))
                 }
             }
 
@@ -541,10 +551,9 @@ final class AppModel {
             case .cleanup:
                 let found1 = await JunkScanner.scan(progress: report(0.0, 0.7))
                 guard !Task.isCancelled, scanGeneration[target] == generation else { return }
-                junkGroups = found1
                 let found2 = await OrphanScanner.scan(progress: report(0.7, 0.3))
                 guard !Task.isCancelled, scanGeneration[target] == generation else { return }
-                junkGroups = ScanResults.unique(junkGroups + found2)
+                junkGroups = ScanResults.unique(found1 + found2)
 
             case .smartCare:
                 // Two streams at once: the Library-side scans one after another, and a single
@@ -556,31 +565,23 @@ final class AppModel {
 
                 let found3 = await JunkScanner.scan(progress: SplitProgress.slice(library, 0.00, 0.45))
                 guard !Task.isCancelled, scanGeneration[target] == generation else { return }
-                junkGroups = found3
                 let found4 = await OrphanScanner.scan(progress: SplitProgress.slice(library, 0.45, 0.25))
                 guard !Task.isCancelled, scanGeneration[target] == generation else { return }
-                junkGroups = ScanResults.unique(junkGroups + found4)
                 let found5 = await PerformanceScanner.scan(progress: SplitProgress.slice(library, 0.70, 0.10))
                 guard !Task.isCancelled, scanGeneration[target] == generation else { return }
-                performanceGroups = found5
                 let found6 = await AppScanner.scan(progress: SplitProgress.slice(library, 0.80, 0.20))
                 guard !Task.isCancelled, scanGeneration[target] == generation else { return }
-                apps = found6
                 let found7 = await homeFiles
                 guard !Task.isCancelled, scanGeneration[target] == generation else { return }
-                duplicateGroups = found7.duplicates
-                clutterGroups = found7.clutter
-
-                // Junk first because it is what people act on. Duplicates and startup items
-                // arrive unticked here: in a combined scan the Clean button has a much wider
-                // blast radius, and nothing should be removed that the user has not scrolled
-                // down and looked at. Their own sections still pre-select as before.
-                smartGroups = ScanResults.unique(junkGroups + performanceGroups + duplicateGroups.map { group in
-                    var copy = group
-                    for index in copy.items.indices { copy.items[index].selected = false }
-                    copy.expanded = false
-                    return copy
-                })
+                // Publish together so cancelling Smart Care preserves previous results.
+                apps = found6
+                selectedApps.removeAll()
+                junkGroups = selectionMemory.applying(to: ScanResults.unique(found3 + found4))
+                duplicateGroups = selectionMemory.applying(to: found7.duplicates)
+                clutterGroups = selectionMemory.applying(to: found7.clutter)
+                performanceGroups = selectionMemory.applying(to: found5)
+                smartGroups = ScanResults.smartCare(junk: junkGroups, startup: performanceGroups,
+                                                    duplicates: duplicateGroups)
 
                 states[.cleanup] = .done
                 states[.performance] = .done
@@ -592,6 +593,7 @@ final class AppModel {
                 let found9 = await AppScanner.scan(progress: report())
                 guard !Task.isCancelled, scanGeneration[target] == generation else { return }
                 apps = found9
+                selectedApps.removeAll()
 
             case .largeFiles:
                 let found10 = await ClutterScanner.scan(progress: report())
@@ -621,6 +623,9 @@ final class AppModel {
 
             guard scanGeneration[target] == generation,
                   case .scanning = state(target) else { return }
+            if section == target && target != .smartCare && !currentGroups.isEmpty {
+                currentGroups = selectionMemory.applying(to: currentGroups)
+            }
             refreshDiskNumbers()
             Sound.scanComplete()
             states[target] = .done
@@ -631,6 +636,7 @@ final class AppModel {
     /// but a scan still in flight is invalidated and cannot pop the results view back open.
     func returnToSectionHome() {
         guard !isCleaning else { return }
+        cancelCacheReview()
         scanTask?.cancel()
         scanGeneration[section] = UUID()
         states[section] = .idle
@@ -690,9 +696,9 @@ final class AppModel {
 
     private func recordSpaceGrowth(_ tree: SpaceLensScanner.Tree, at directory: URL) async {
         guard directory.standardizedFileURL == FileUtils.home.standardizedFileURL else { return }
-        let growth = await SpaceGrowth.record(tree)
+        let growth = await SpaceGrowth.timeline(tree)
         guard !Task.isCancelled else { return }
-        spaceGrowth = growth
+        spaceTimeline = growth
     }
 
     func ascend(to index: Int) {
@@ -741,7 +747,7 @@ final class AppModel {
         spaceLoading = nil
         spacePath = [FileUtils.home]
         spaceNodes = []
-        spaceGrowth = nil
+        spaceTimeline = nil
         spaceMarked = [:]
         spaceCache = [:]
     }
@@ -757,6 +763,32 @@ final class AppModel {
     }
 
     // MARK: - Selection
+
+    var selectionMemory = SelectionMemory()
+    var pendingCacheReview: CacheReview?
+    var cacheReviewNote: String?
+
+    func cancelCacheReview() {
+        pendingCacheReview = nil
+        cacheReviewNote = nil
+    }
+
+    func excludeOpenCaches() {
+        var groups = currentGroups
+        guard groups.contains(where: \.isAppCache) else { return }
+        if ScanResults.excludeOpenCaches(&groups, running: JunkScanner.runningApps()) {
+            currentGroups = groups
+        }
+    }
+
+    func rememberUnchecked(_ groupID: UUID, _ itemID: UUID) {
+        var groups = currentGroups
+        guard let gi = groups.firstIndex(where: { $0.id == groupID }),
+              let ii = groups[gi].items.firstIndex(where: { $0.id == itemID }) else { return }
+        groups[gi].items[ii].selected = false
+        selectionMemory.record(groups[gi].items[ii], always: true)
+        currentGroups = groups
+    }
 
     func toggleSpaceNode(_ id: UUID) {
         guard let index = spaceNodes.firstIndex(where: { $0.id == id }) else { return }
@@ -791,6 +823,7 @@ final class AppModel {
         guard let gi = groups.firstIndex(where: { $0.id == groupID }),
               let ii = groups[gi].items.firstIndex(where: { $0.id == itemID }) else { return }
         groups[gi].items[ii].selected.toggle()
+        selectionMemory.record(groups[gi].items[ii])
         currentGroups = groups
     }
 
@@ -804,6 +837,7 @@ final class AppModel {
     // MARK: - Cleaning
 
     func clean(includingSystemFiles: Bool = false) {
+        guard pendingCacheReview == nil, !offersSystemJunk || systemJunkStatus != .working else { return }
         guard !isCleaning, !isEmptyingTrash, restoringEntry == nil, !updater.isInstalling, !activity.isLoading, activity.persistenceError == nil, scanningSection == nil else { return }
         isCleaning = true
         cleaningSection = section
@@ -814,11 +848,9 @@ final class AppModel {
         cleanupStop = stop
         remainingAppFiles = []
         let target = section
-        // Read fresh: the cached figure can be up to ten seconds old, which is enough to
-        // skew the before/after shown on the finish screen.
-        let freeBefore = FileUtils.freeSpace()
         let kind = activityKind
         let systemKeys = cleansSystemJunk ? systemJunkCleanKeys : []
+        let feed = ScanWork.ProgressFeed<CleanupProgress>()
         let request = CleanupWorker.Request(
             groups: target == .applications || target == .spaceLens ? [] : currentGroups,
             nodes: target == .spaceLens ? Array(spaceMarked.values) : [],
@@ -827,14 +859,11 @@ final class AppModel {
             permanent: deletePermanently,
             keepSettings: keepAppSettings,
             stop: stop,
-            progress: { [weak self] tick in Task { @MainActor in
-                guard let self, self.cleanupStop === stop else { return }
-                self.cleanupProgress = tick
-            } }
+            progress: { feed.send($0) }
         )
         let pendingScan = scanTask
         pendingScan?.cancel()
-        Task {
+        Task { [self] in
             await pendingScan?.value
             var work = request
             for app in work.apps where work.selectedApps.contains(app.id) && SafetyList.canUninstall(app.url) {
@@ -843,9 +872,15 @@ final class AppModel {
                 if !(await AppScanner.quitIfRunning(app.url)) { work.refusedApps.insert(app.id) }
             }
             let input = work
+            let observer = feed.observe { [weak self] tick in
+                guard let self, self.cleanupStop === stop else { return }
+                self.cleanupProgress = tick
+            }
             var result = await Task.detached(priority: .userInitiated) {
                 CleanupWorker.run(input)
             }.value
+            feed.finish()
+            observer.cancel()
             switch target {
             case .applications:
                 apps = result.apps
@@ -901,10 +936,12 @@ final class AppModel {
                     let left = entries.filter { $0.status == .failed }.count
                     if left > 0 {
                         cleanupFailures.append(CleanupFailure(reason: "Some system junk could not be removed.", count: left))
+                        systemJunkStatus = .failed("Some system files were left in place. Check sizes again before retrying.")
+                    } else {
+                        systemJunk = []
+                        systemSelection = SystemJunkSelection()
+                        systemJunkStatus = .done
                     }
-                    systemJunk = []
-                    systemJunkSelected = []
-                    systemJunkStatus = .done
                 } catch PrivilegedHelper.Failure.cancelled {
                     systemJunkStatus = .cancelled
                     cleanupFailures.append(CleanupFailure(reason: "System junk was left in place because the password prompt was cancelled.", advice: "Clean again and enter your password when asked.", count: 0))
@@ -924,12 +961,12 @@ final class AppModel {
             pruneOtherSections(removed: ScanResults.Removed(removedPaths), except: target)
             completion = CleanupSummary(
                 freed: result.bytes, itemCount: result.removed,
-                freeBefore: freeBefore, freeAfter: freeSpace,
                 verb: target == .applications ? "Uninstalled" : "Cleaned up",
                 detail: (result.stopped ? "Stopped. " : "") + "\(result.removed) item\(result.removed == 1 ? "" : "s") removed."
                     + CleanupFailure.leftInPlace(cleanupFailures),
                 pendingInTrash: result.trashed
             )
+            undoEntries = result.entries.filter(\.canRestore)
             isCleaning = false
             cleaningSection = nil
             cleanupStop = nil
@@ -943,6 +980,34 @@ final class AppModel {
         cleanupStop?.cancel()
     }
 
+    func undoCleanup() {
+        guard let first = undoEntries.first, restoringEntry == nil, !isCleaning,
+              !isEmptyingTrash, !updater.isInstalling, scanningSection == nil else { return }
+        restoringEntry = first.id
+        let entries = undoEntries
+        Task {
+            let report = await Task.detached(priority: .userInitiated) {
+                CleanupEntry.restoreBatch(entries)
+            }.value
+            await activity.recordRestore(report)
+            if !report.restored.isEmpty {
+                invalidateOtherSections(except: .activity)
+                refreshDiskNumbers()
+            }
+            if undoEntries.first?.id == first.id {
+                undoEntries.removeAll { report.restored.contains($0.id) || report.unavailable.contains($0.id) }
+                let firstFailure = entries.first { report.failures[$0.id] != nil }
+                let detail = firstFailure.flatMap { entry in
+                    report.failures[entry.id].map { "\n\(entry.name) — \($0)" }
+                } ?? ""
+                undoNote = "Restored \(report.restored.count) of \(entries.count) items." + detail
+                    + (report.failures.count > 1 ? "\nSee Cleanup History for all errors." : "")
+                    + (activity.persistenceError.map { " " + $0 } ?? "")
+            }
+            restoringEntry = nil
+        }
+    }
+
     func restore(_ entry: CleanupEntry) {
         guard restoringEntry == nil, !isCleaning, !isEmptyingTrash, !updater.isInstalling else { return }
         restoringEntry = entry.id
@@ -952,7 +1017,7 @@ final class AppModel {
                 try await Task.detached(priority: .userInitiated) { try entry.restore() }.value
                 await activity.markRestored(entry.id)
                 restoreMessage = "\(entry.name) was restored."
-                invalidateOtherSections()
+                invalidateOtherSections(except: .activity)
                 refreshDiskNumbers()
             } catch { restoreMessage = error.localizedDescription }
             restoringEntry = nil
@@ -1020,11 +1085,7 @@ final class AppModel {
     /// screen. Smart Care shows junk groups alongside duplicates, and a fully ticked cache
     /// group is the normal, safe case rather than something to warn about.
     var deletesEveryCopyOfDuplicate: Bool {
-        currentGroups.contains { group in
-            group.items.count > 1
-                && group.items.contains(where: \.isKeeper)
-                && group.items.allSatisfy(\.selected)
-        }
+        currentGroups.contains { $0.duplicateKind != nil && $0.allSelected }
     }
 
     /// After a clean, other tools keep whatever the clean did not touch, so they do not all
@@ -1104,7 +1165,6 @@ final class AppModel {
         let stop = ScanWork.Cancellation()
         cleanupStop = stop
         cleanupProgress = CleanupProgress(name: "Reading the Trash")
-        let before = FileUtils.freeSpace()
         Task { [self] in
             let progress: @Sendable (CleanupProgress) -> Void = { [weak self] tick in
                 Task { @MainActor in
@@ -1168,8 +1228,8 @@ final class AppModel {
             refreshDiskNumbers()
             stats.sampleTrash()
             invalidateOtherSections()
-            completion = CleanupSummary(freed: result.bytes, itemCount: result.removed, freeBefore: before,
-                freeAfter: freeSpace, verb: "Emptied Trash", detail: detail)
+            completion = CleanupSummary(freed: result.bytes, itemCount: result.removed,
+                verb: "Emptied Trash", detail: detail)
         }
     }
 

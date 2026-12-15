@@ -1,6 +1,32 @@
 import Foundation
 
+struct SystemJunkSelection {
+    // nil means never measured. An empty selection is an explicit choice.
+    private(set) var measured: Set<String>?
+    var keys: Set<String> { measured ?? Self.defaults }
+    static let defaults: Set<String> = ["system-caches", "system-logs", "rotated-logs"]
+
+    mutating func refresh(available: Set<String>) {
+        measured = keys.intersection(available)
+    }
+
+    mutating func toggle(_ key: String) {
+        guard var next = measured else { return }
+        if !next.insert(key).inserted { next.remove(key) }
+        measured = next
+    }
+}
+
 enum CleanupWording {
+    static func systemConfirmation(count: Int, permanent: Bool, kind: AppModel.RemovalKind)
+        -> (title: String, button: String) {
+        if count == 0 { return ("Permanently erase system junk?", "Erase System Junk") }
+        if permanent || kind == .permanent {
+            return ("Permanently erase the selection and system junk?", "Erase Permanently")
+        }
+        return ("Clean selected items and permanently erase system junk?", "Clean & Erase System Junk")
+    }
+
     static func message(kind: AppModel.RemovalKind, permanent: Bool, permanentBytes: Int64,
                         everyCopy: Bool, applications: Bool) -> String {
         let warning = everyCopy ? "Every copy in at least one duplicate set is selected. No copy will remain. " : ""

@@ -17,6 +17,7 @@ enum JunkSource {
 }
 
 struct JunkRule {
+    var isAppCache = false
     var name: String
     var icon: String
     var note: String?
@@ -87,6 +88,7 @@ enum JunkScanner {
     static var rules: [JunkRule] {
         [
             JunkRule(
+                isAppCache: true,
                 name: "User Cache Files",
                 icon: "arrow.triangle.2.circlepath",
                 note: "Apps rebuild these automatically.",
@@ -128,7 +130,6 @@ enum JunkScanner {
                 note: "Package manager caches. They refill on the next install.",
                 sources: [
                     .single(h.appending(path: ".npm/_cacache")),
-                    .childrenOf(h.appending(path: ".cache")),
                     .single(h.appending(path: ".gradle/caches")),
                     .single(h.appending(path: ".bun/install/cache")),
                     .single(h.appending(path: ".cargo/registry/cache")),
@@ -138,6 +139,13 @@ enum JunkScanner {
                 onByDefault: true
             ),
             JunkRule(
+                name: "Other Caches",
+                icon: "folder",
+                note: "Review these folders for downloaded models and offline files.",
+                sources: [.childrenOf(h.appending(path: ".cache"))],
+                onByDefault: false
+            ),
+            JunkRule(
                 name: "Old Project Files",
                 icon: "chevron.left.forwardslash.chevron.right",
                 note: nil,
@@ -145,6 +153,7 @@ enum JunkScanner {
                 onByDefault: false
             ),
             JunkRule(
+                isAppCache: true,
                 name: "Browser Caches",
                 icon: "globe",
                 note: "Cached pages and images, per browser profile.",
@@ -161,19 +170,19 @@ enum JunkScanner {
             JunkRule(
                 name: "Saved Application State",
                 icon: "macwindow.on.rectangle",
-                note: "Which windows were open. Apps simply open fresh.",
+                note: "Removing these can reset open windows and sessions.",
                 sources: [.childrenOf(h.appending(path: "Library/Saved Application State"))],
-                onByDefault: true
+                onByDefault: false
             ),
             JunkRule(
                 name: "Mail Attachments",
                 icon: "paperclip",
-                note: "Local copies. They redownload when you open the mail.",
+                note: "Check for local edits before removing attachments.",
                 sources: [
                     .childrenOf(h.appending(path: "Library/Containers/com.apple.mail/Data/Library/Mail Downloads")),
                     .childrenOf(h.appending(path: "Library/Mail Downloads"))
                 ],
-                onByDefault: true
+                onByDefault: false
             ),
             JunkRule(
                 name: "Broken Downloads",
@@ -198,9 +207,9 @@ enum JunkScanner {
                 onByDefault: false
             ),
             JunkRule(
-                name: "Unused Simulators",
+                name: "Simulator Devices",
                 icon: "ipad.and.iphone",
-                note: "Several gigabytes each. Off by default.",
+                note: "Devices may contain app data. Review before removing.",
                 sources: [.childrenOf(h.appending(path: "Library/Developer/CoreSimulator/Devices"))],
                 onByDefault: false
             ),
@@ -396,7 +405,7 @@ enum JunkScanner {
 
             guard !items.isEmpty else { continue }
             items.sort { $0.size > $1.size }
-            groups.append(ScanGroup(name: rule.name, icon: rule.icon, note: rule.note, items: items))
+            groups.append(ScanGroup(name: rule.name, icon: rule.icon, note: rule.note, items: items, isAppCache: rule.isAppCache))
         }
 
         groups.sort { $0.total > $1.total }

@@ -115,8 +115,9 @@ final class SpaceGrowthTests: XCTestCase {
         let first = await SpaceGrowth.record(initial, home: root, now: date(1), calendar: calendar)
         XCTAssertNil(first)
         let tree = SpaceLensScanner.Tree(nodes: [], index: [:], complete: true, folders: [folder.path: 2000 * mb, gone.path: 3000 * mb])
-        let sameDay = await SpaceGrowth.record(tree, home: root, now: date(1, hour: 23), calendar: calendar)
-        XCTAssertNil(sameDay)
+        let sameDay = await SpaceGrowth.timeline(tree, home: root, now: date(1, hour: 23), calendar: calendar)
+        XCTAssertNil(sameDay?.weekly)
+        XCTAssertEqual(sameDay?.changes.first?.folders.first?.growth, 1000 * mb)
         var later = tree
         later.folders[folder.path] = 3000 * mb
         let result = await SpaceGrowth.record(later, home: root, now: date(8), calendar: calendar)

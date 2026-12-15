@@ -13,6 +13,8 @@ struct AppsList: View {
     }
 
     var body: some View {
+        let results = visible
+        let hiddenCount = model.selectedApps.subtracting(results.map(\.id)).count
         VStack(spacing: 12) {
             @Bindable var model = model
             Toggle("Keep settings and personal app data for reinstalling", isOn: $model.keepAppSettings)
@@ -35,7 +37,7 @@ struct AppsList: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
-                .glassPill()
+                .modifier(GlassSurface(shape: Capsule(), interactive: true))
                 .frame(width: 260)
 
                 Toggle(isOn: $staleOnly) {
@@ -50,12 +52,40 @@ struct AppsList: View {
             }
             .padding(.horizontal, 30)
 
+            if hiddenCount > 0 {
+                HStack {
+                    Text("\(hiddenCount) selected \(hiddenCount == 1 ? "app is" : "apps are") hidden by filters.")
+                        .foregroundStyle(.white.opacity(0.85))
+                    Spacer()
+                    Button("Clear filters") {
+                        search = ""
+                        staleOnly = false
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .glassPill()
+                }
+                .font(.system(size: 12.5))
+                .padding(.horizontal, 30)
+            }
+
             ScrollView {
                 LazyVStack(spacing: 7) {
-                    if visible.isEmpty {
-                        EmptyResult(text: "No apps match that filter.")
+                    if results.isEmpty {
+                        if model.apps.isEmpty {
+                            EmptyResult(text: "No removable apps found", icon: "app.dashed")
+                        } else {
+                            EmptyResult(text: "No matching apps", icon: "magnifyingglass")
+                            if hiddenCount == 0 {
+                                Button("Clear filters") {
+                                    search = ""
+                                    staleOnly = false
+                                }.buttonStyle(GlassButton())
+                            }
+                        }
                     }
-                    ForEach(visible) { app in
+                    ForEach(results) { app in
                         AppRow(app: app, biggest: model.apps.first?.totalSize ?? 1)
                     }
                 }
@@ -84,6 +114,7 @@ private struct AppRow: View {
                 if isSelected { model.selectedApps.remove(app.id) }
                 else { model.selectedApps.insert(app.id) }
             }
+            .accessibilityLabel("Select \(app.name) for uninstall")
 
             AppIcon(url: app.url)
                 .frame(width: 30, height: 30)

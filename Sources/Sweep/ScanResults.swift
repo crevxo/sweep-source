@@ -1,10 +1,44 @@
 import Foundation
 
 enum ScanResults {
+    /// Review can only narrow a selection. Closing an app later cannot opt it back in.
+    @discardableResult
+    static func excludeOpenCaches(_ groups: inout [ScanGroup], running: [String: String]) -> Bool {
+        guard !running.isEmpty else { return false }
+        var changed = false
+        for gi in groups.indices where groups[gi].isAppCache {
+            for i in groups[gi].items.indices {
+                let item = groups[gi].items[i]
+                guard item.selected, let owner = JunkScanner.openOwner(of: item.url, running: running) else { continue }
+                groups[gi].items[i].selected = false
+                groups[gi].items[i].detail = JunkScanner.openNote(owner)
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    /// Only junk starts selected in the combined scan. Keep each tool's own defaults intact.
+    static func smartCare(junk: [ScanGroup], startup: [ScanGroup], duplicates: [ScanGroup]) -> [ScanGroup] {
+        let review = (startup + duplicates).map { group in
+            var copy = group
+            for index in copy.items.indices { copy.items[index].selected = false }
+            if copy.duplicateKind != nil { copy.expanded = false }
+            return copy
+        }
+        return unique(junk + review)
+    }
+
     /// Keep the first category's ownership of a path, including children covered by a row.
     static func unique(_ input: [ScanGroup]) -> [ScanGroup] {
         var seen = PathIndex([])
         return input.compactMap { original in
+            // A partial set can lose its recommended copy or leave a singleton.
+            // Check before inserting anything so skipped sets don't claim other paths.
+            if original.duplicateKind != nil,
+               original.items.count < 2 || original.items.contains(where: { seen.overlaps($0.url) }) {
+                return nil
+            }
             var group = original
             group.items = original.items.compactMap { original in
                 if original.url.path.hasPrefix("/loginitem/") { return original }

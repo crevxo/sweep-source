@@ -7,6 +7,25 @@ final class PruneAfterCleanTests: XCTestCase {
                  selected: true, extraURLs: extra.map { URL(fileURLWithPath: $0) })
     }
 
+    func testSmartCareOnlyPreselectsJunk() {
+        let junk = ScanGroup(name: "Caches", icon: "x", items: [item("/cache")])
+        let startup = ScanGroup(name: "Broken", icon: "x", items: [item("/agent")])
+        let copies = ScanGroup(name: "Copies", icon: "x", items: [item("/a"), item("/b")],
+                               expanded: true, duplicateKind: .exact)
+        let groups = ScanResults.smartCare(junk: [junk], startup: [startup], duplicates: [copies])
+        XCTAssertEqual(groups.map(\.noneSelected), [false, true, true])
+        XCTAssertEqual(groups.last?.expanded, false)
+        XCTAssertTrue(startup.allSelected && copies.allSelected)
+    }
+
+    func testOverlappingDuplicateSetDoesNotLeaveSingletonOrClaimOtherPaths() {
+        let junk = ScanGroup(name: "Caches", icon: "x", items: [item("/cache")])
+        let copies = ScanGroup(name: "Copies", icon: "x", items: [item("/other"), item("/cache/file")],
+                               duplicateKind: .exact)
+        let later = ScanGroup(name: "More", icon: "x", items: [item("/other")])
+        XCTAssertEqual(ScanResults.unique([junk, copies, later]).map(\.name), ["Caches", "More"])
+    }
+
     func testTouchesSamePathChildAndParent() {
         let removed = ScanResults.Removed(["/Users/t/Library/Caches/com.a"])
         XCTAssertTrue(removed.touches(URL(fileURLWithPath: "/Users/t/Library/Caches/com.a")))

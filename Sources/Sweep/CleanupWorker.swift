@@ -13,6 +13,7 @@ enum CleanupWorker {
         var stop: ScanWork.Cancellation? = nil
         var progress: (@Sendable (CleanupProgress) -> Void)? = nil
         var trashHome: URL = FileUtils.home
+        var runningApps: @Sendable () -> [String: String] = { JunkScanner.runningApps() }
     }
 
     struct Result {
@@ -34,6 +35,13 @@ enum CleanupWorker {
         var tick = CleanupProgress(total: request.nodes.filter(\.selected).count
             + request.apps.filter { request.selectedApps.contains($0.id) }.reduce(0) { $0 + 1 + $1.leftovers.count }
             + request.groups.flatMap(\.items).filter(\.selected).reduce(0) { $0 + 1 + $1.extraURLs.count })
+        func advance(_ name: String, by count: Int = 1) {
+            guard count > 0 else { return }
+            tick.name = name
+            tick.completed += count
+            request.progress?(tick)
+        }
+
         func remove(_ url: URL, expected: FileSnapshot?, permanently: Bool, appBundle: Bool = false,
                     bundleID: String? = nil, fingerprint: String? = nil) -> Bool {
             let path = url.standardizedFileURL.path
@@ -41,7 +49,10 @@ enum CleanupWorker {
             // lookups; checking against every removed path made big cleans quadratic.
             var ancestor = path
             while !ancestor.isEmpty {
-                if completed.contains(ancestor) { return true }
+                if completed.contains(ancestor) {
+                    advance(url.lastPathComponent)
+                    return true
+                }
                 guard let slash = ancestor.lastIndex(of: "/") else { break }
                 ancestor = String(ancestor[..<slash])
             }
@@ -52,7 +63,7 @@ enum CleanupWorker {
             }
             tick.name = url.lastPathComponent
             request.progress?(tick)
-            defer { tick.completed += 1; request.progress?(tick) }
+            defer { advance(url.lastPathComponent) }
             SafetyList.reloadProtectedPaths()
             let inTrash = SafeFileOperations.isTrashChild(url, home: request.trashHome)
             // Shallow here; everything inside is checked once, against the record taken of the
@@ -111,11 +122,13 @@ enum CleanupWorker {
                 result.failures.append(CleanupFailure(name: app.name, reason: "It didn't quit, so nothing was removed.",
                     url: app.url, advice: "Save your work, quit \(app.name) yourself, then uninstall it again."))
                 result.entries.append(CleanupEntry(originalPath: app.url.path, status: .failed, message: "The app did not quit safely."))
+                advance(app.name, by: 1 + app.leftovers.count)
                 result.apps.append(app)
                 continue
             }
             // Do not strip an installed app's data when removing its bundle fails.
             guard remove(app.url, expected: app.snapshot, permanently: request.permanent, appBundle: true, bundleID: app.bundleID) else {
+                if !result.stopped { advance(app.name, by: app.leftovers.count) }
                 result.apps.append(app)
                 continue
             }
@@ -129,8 +142,7 @@ enum CleanupWorker {
             for leftover in app.leftovers {
                 if request.keepSettings && AppScanner.keepForReinstall(leftover) {
                     result.entries.append(CleanupEntry(originalPath: leftover.path, status: .skipped, message: "Kept for reinstalling."))
-                    tick.completed += 1
-                    request.progress?(tick)
+                    advance(leftover.lastPathComponent)
                     continue
                 }
                 if !remove(leftover, expected: app.leftoverSnapshots[leftover], permanently: request.permanent) { remaining.append(leftover) }
@@ -146,6 +158,10 @@ enum CleanupWorker {
         }
 
         for var group in request.groups {
+            guard group.items.contains(where: \.selected) else {
+                result.groups.append(group)
+                continue
+            }
             var survivors: [ScanItem] = []
             let duplicatesValid = group.duplicateKind != .exact || group.items.allSatisfy { item in
                 guard let hash = item.duplicateFingerprint else { return false }
@@ -153,7 +169,18 @@ enum CleanupWorker {
             }
             for var item in group.items {
                 guard item.selected else { survivors.append(item); continue }
+                if group.isAppCache, let owner = JunkScanner.openOwner(of: item.url, running: request.runningApps()) {
+                    let reason = "\(owner) is open. Its cache was left in place."
+                    result.entries.append(CleanupEntry(originalPath: item.url.path, status: .skipped, message: reason))
+                    result.failures.append(CleanupFailure(name: item.name, reason: reason, url: item.url))
+                    item.selected = false
+                    item.detail = reason
+                    advance(item.name, by: 1 + item.extraURLs.count)
+                    survivors.append(item)
+                    continue
+                }
                 guard duplicatesValid else {
+                    advance(item.name, by: 1 + item.extraURLs.count)
                     result.failures.append(CleanupFailure(name: item.name, reason: "Kept because the copies in this set no longer match the scan.",
                         url: item.url, advice: "Scan for duplicates again, then clean."))
                     result.entries.append(CleanupEntry(originalPath: item.url.path, status: .skipped, message: "The duplicate set changed since the scan."))
@@ -168,11 +195,9 @@ enum CleanupWorker {
                     } else if PerformanceScanner.removeLoginItem(named: item.name) {
                         result.removed += 1
                         result.entries.append(CleanupEntry(originalPath: item.url.path, status: .disabled))
-                        tick.completed += 1
-                        tick.name = item.name
-                        request.progress?(tick)
-                    }
-                    else {
+                        advance(item.name)
+                    } else {
+                        advance(item.name)
                         result.failures.append(CleanupFailure(name: item.name, reason: "Sweep couldn't turn off this login item.",
                             advice: "Turn it off in System Settings › General › Login Items & Extensions."))
                         result.entries.append(CleanupEntry(originalPath: item.url.path, status: .failed, message: "Could not remove login item."))
@@ -195,6 +220,9 @@ enum CleanupWorker {
                     survivors.append(item)
                 }
             }
+            // As in ScanResults.pruning, retire a changed set. Its recommended
+            // copy and comparison details may no longer describe the survivors.
+            if group.duplicateKind != nil && survivors.count != group.items.count { continue }
             group.items = survivors
             if !survivors.isEmpty { result.groups.append(group) }
         }

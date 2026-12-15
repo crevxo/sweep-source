@@ -8,9 +8,9 @@ struct SpaceLensList: View {
             ScrollView {
                 LazyVStack(spacing: 7) {
                     if let loading = model.spaceLoading {
-                        EmptyResult(text: loading.label)
+                        FolderLoading(tick: loading).frame(minHeight: 180)
                     } else if model.spaceNodes.isEmpty {
-                        EmptyResult(text: "This folder is empty.")
+                        EmptyResult(text: "This folder is empty", icon: "folder")
                     }
                     ForEach(model.spaceNodes) { node in
                         SpaceRow(node: node, biggest: model.spaceNodes.first?.size ?? 1)

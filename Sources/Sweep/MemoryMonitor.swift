@@ -233,6 +233,7 @@ final class MemoryMonitor {
         let t = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refresh() }
         }
+        t.tolerance = 3
         RunLoop.main.add(t, forMode: .common)
         timer = t
     }

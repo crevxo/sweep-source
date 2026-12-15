@@ -171,6 +171,17 @@ final class ActivityStore {
 
     @MainActor
     func markRestored(_ entryID: UUID) async {
+        await markRestored([entryID])
+    }
+
+    @MainActor
+    func markRestored(_ ids: Set<UUID>) async {
+        await recordRestore(.init(restored: ids))
+    }
+
+    @MainActor
+    func recordRestore(_ report: CleanupEntry.RestoreReport) async {
+        guard !report.restored.isEmpty || !report.failures.isEmpty else { return }
         await ready()
         detailGeneration = UUID()
         let previous = records
@@ -182,8 +193,19 @@ final class ActivityStore {
                     var pending: Int64 = 0
                     for page in 0..<(records[ri].detailPages ?? 1) {
                         var entries = try Self.readPage(records[ri], page: page, root: root)
-                        if let ei = entries.firstIndex(where: { $0.id == entryID }) {
-                            entries[ei].status = .restored
+                        var changed = false
+                        for ei in entries.indices where entries[ei].status == .trashed {
+                            let id = entries[ei].id
+                            if report.restored.contains(id) {
+                                entries[ei].status = .restored
+                                entries[ei].message = nil
+                            } else if let reason = report.failures[id] {
+                                entries[ei].message = reason
+                                if report.unavailable.contains(id) { entries[ei].status = .unavailable }
+                            } else { continue }
+                            changed = true
+                        }
+                        if changed {
                             try Self.writePage(entries, id: records[ri].id, page: page, root: root)
                             if records[ri].loadedPage == page || records[ri].detailPages == nil { records[ri].entries = entries }
                         }
@@ -198,7 +220,7 @@ final class ActivityStore {
             detailGeneration = UUID()
             records = Array(updated.0.prefix(300))
             defaults.set(updated.1, forKey: Self.key)
-        } catch { persistenceError = "The file was restored, but its history could not be saved: " + error.localizedDescription }
+        } catch { persistenceError = "Restore history could not be saved: " + error.localizedDescription }
     }
 
     var pendingTrashBytes: Int64 {

@@ -46,9 +46,10 @@ struct ScanGroup: Identifiable {
     var items: [ScanItem]
     var expanded: Bool = false
     var duplicateKind: DuplicateKind? = nil
+    var isAppCache = false
 
     var total: Int64 { items.reduce(0) { $0 + $1.size } }
-    var selectedTotal: Int64 { items.filter(\.selected).reduce(0) { $0 + $1.size } }
+    var selectedTotal: Int64 { items.lazy.filter(\.selected).reduce(0) { $0 + $1.size } }
     var allSelected: Bool {
         !items.isEmpty && items.allSatisfy(\.selected)
     }
@@ -153,8 +154,6 @@ enum ScanState: Equatable {
 struct CleanupSummary: Equatable {
     var freed: Int64
     var itemCount: Int
-    var freeBefore: Int64
-    var freeAfter: Int64
     var verb: String            // "Cleaned up" or "Uninstalled"
     var detail: String          // plain-language line about what actually went
     /// Bytes sitting in the Trash as a result. Disk space is not actually reclaimed

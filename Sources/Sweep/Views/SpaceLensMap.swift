@@ -24,8 +24,8 @@ struct SpaceLensView: View {
 
             if model.spaceLoading == nil,
                model.spacePath.last?.standardizedFileURL == FileUtils.home.standardizedFileURL,
-               let growth = model.spaceGrowth, !growth.folders.isEmpty {
-                SpaceGrowthRow(growth: growth)
+               let timeline = model.spaceTimeline {
+                SpaceGrowthRow(timeline: timeline)
                     .padding(.horizontal, 30)
             }
 
@@ -36,9 +36,10 @@ struct SpaceLensView: View {
                 HStack(alignment: .top, spacing: 16) {
                     Group {
                         if let loading = model.spaceLoading {
-                            MapLoading(tick: loading)
+                            FolderLoading(tick: loading)
                         } else if model.spaceNodes.isEmpty {
-                            MapMessage(text: "This folder is empty.")
+                            EmptyResult(text: "This folder is empty", icon: "folder")
+                                .frame(maxHeight: .infinity).glassCard(16)
                         } else {
                             Treemap(nodes: model.spaceNodes, focused: $focused) { mode = .list }
                         }
@@ -59,9 +60,59 @@ struct SpaceLensView: View {
 
 private struct SpaceGrowthRow: View {
     @Environment(AppModel.self) private var model
-    let growth: SpaceGrowth.Comparison
+    let timeline: SpaceGrowth.Timeline
+    @State private var showingTimeline = false
 
     var body: some View {
+        HStack(spacing: 9) {
+            Button("Timeline") { showingTimeline = true }.buttonStyle(GlassButton())
+            if let growth = timeline.weekly ?? timeline.changes.first, !growth.folders.isEmpty {
+                growthLinks(growth)
+            } else {
+                Text(timeline.changes.isEmpty ? "Scan again to compare folder sizes." : "No major folder growth since the last scan.")
+                    .font(.system(size: 12)).foregroundStyle(.white.opacity(0.75))
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 18).padding(.vertical, 8).glassCard(15)
+        .sheet(isPresented: $showingTimeline) {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack {
+                    Text("Folder growth").font(.title2.bold())
+                    Spacer()
+                    Button("Done") { showingTimeline = false }.buttonStyle(GlassButton()).keyboardShortcut(.cancelAction)
+                }
+                Text("Each scan is compared with today’s results. Shows up to four folders that grew by at least 500 MB.")
+                    .font(.callout).foregroundStyle(.white.opacity(0.75))
+                if timeline.changes.isEmpty { Text("Your first scan is saved. Scan again to see changes.") }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        ForEach(timeline.changes, id: \.since) { change in
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(change.since.formatted(date: .abbreviated, time: .shortened)).bold()
+                                if change.folders.isEmpty { Text("No major growth").foregroundStyle(.secondary) }
+                                ForEach(change.folders) { folder in
+                                    Button {
+                                        showingTimeline = false
+                                        model.descend(to: folder.url)
+                                    } label: {
+                                        HStack {
+                                            Text(FileUtils.displayPath(folder.url)).lineLimit(1).truncationMode(.middle)
+                                            Spacer()
+                                            Text("+" + formatBytes(folder.growth)).monospacedDigit()
+                                        }
+                                    }.buttonStyle(.plain)
+                                }
+                            }.frame(maxWidth: .infinity, alignment: .leading).padding(14).glassCard()
+                        }
+                    }
+                }
+            }.foregroundStyle(.white).padding(24).frame(width: 630, height: 470)
+                .background(BackgroundGradient(section: model.section))
+        }
+    }
+
+    private func growthLinks(_ growth: SpaceGrowth.Comparison) -> some View {
         HStack(spacing: 9) {
             Image(systemName: "chart.line.uptrend.xyaxis")
                 .font(.system(size: 13, weight: .semibold))
@@ -87,9 +138,6 @@ private struct SpaceGrowthRow: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 8)
-        .glassCard(15)
     }
 }
 
@@ -369,7 +417,7 @@ private struct OtherTile: View {
     }
 }
 
-private struct MapLoading: View {
+struct FolderLoading: View {
     @Environment(AppModel.self) private var model
     let tick: ScanTick
 
@@ -393,17 +441,6 @@ private struct MapLoading: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .glassCard(16)
-    }
-}
-
-private struct MapMessage: View {
-    let text: String
-    var body: some View {
-        Text(text)
-            .font(.system(size: 13))
-            .foregroundStyle(.white.opacity(0.6))
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .glassCard(16)
     }
 }
 

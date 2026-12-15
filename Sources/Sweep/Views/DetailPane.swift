@@ -3,9 +3,7 @@ import SwiftUI
 struct DetailPane: View {
     @Environment(AppModel.self) private var model
 
-    /// Lets the hero squircle be treated as one continuous element as it moves from the
-    /// opening screen into the middle of the scanning ring, instead of one view leaving and
-    /// an unrelated one arriving.
+    /// Only the section artwork moves between the home and scanning screens.
     @Namespace private var heroShape
 
     var body: some View {
@@ -51,7 +49,7 @@ struct DetailPane: View {
         }
         // A spring rather than easeInOut: the pane settles instead of stopping dead, which
         // is most of what makes the change feel smooth rather than switched.
-        .animation(.spring(response: 0.45, dampingFraction: 0.85), value: model.currentState)
+        .animation(.spring(response: 0.45, dampingFraction: 0.85), value: model.isScanning)
         .animation(.spring(response: 0.45, dampingFraction: 0.85), value: model.completion)
         .animation(.spring(response: 0.45, dampingFraction: 0.85), value: model.cleaningSection)
         .animation(.easeInOut(duration: 0.3), value: model.hasFullDiskAccess)
@@ -103,6 +101,7 @@ enum HeroScale {
 }
 
 struct HeroView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(AppModel.self) private var model
     var heroShape: Namespace.ID
 
@@ -127,6 +126,7 @@ struct HeroView: View {
                         .frame(width: artSize, height: artSize)
                         .matchedGeometryEffect(id: "heroSquircle", in: heroShape)
                         .onContinuousHover(coordinateSpace: .local) { phase in
+                            guard !reduceMotion else { return }
                             switch phase {
                             case .active(let point):
                                 tilt = CGSize(
@@ -180,14 +180,15 @@ struct HeroArt: View {
     /// time, so the decorative motion stops whenever the app is not the active one — an
     /// idle app has no business holding a core awake to bob a shape nobody can see.
     @Environment(\.controlActiveState) private var activeState
-    private var isVisible: Bool { activeState != .inactive }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var isVisible: Bool { activeState != .inactive && !reduceMotion }
 
     var body: some View {
         if floats, isVisible {
             // The bob is derived from the clock rather than a repeatForever animation: SwiftUI
             // cancels repeating animations when another one touches the same view, so hovering
             // used to stop the float dead and it never started again.
-            TimelineView(.animation) { context in
+            TimelineView(.animation(minimumInterval: 1.0 / 30)) { context in
                 let seconds = context.date.timeIntervalSinceReferenceDate
                 let bob = sin(seconds * 2 * .pi / 3.4) * 9 * scale
                 art(bob: bob)
@@ -246,6 +247,8 @@ struct HeroArt: View {
 // MARK: - The big round Scan button
 
 struct ScanButton: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(AppModel.self) private var model
     @State private var hovering = false
     var scale: CGFloat = 1
@@ -260,13 +263,13 @@ struct ScanButton: View {
         } label: {
             ZStack {
                 Circle()
-                    .fill(accent.opacity(hovering ? 0.5 : 0.35))
-                    .blur(radius: 26 * scale)
+                    .fill(accent.opacity(hovering ? 0.22 : 0.14))
+                    .blur(radius: 19 * scale)
                     .frame(width: 150 * scale, height: 150 * scale)
 
                 face(accent: accent)
             }
-            .scaleEffect(hovering ? 1.045 : 1)
+            .scaleEffect(hovering && !reduceMotion ? 1.045 : 1)
             .contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -285,11 +288,14 @@ struct ScanButton: View {
     /// solid gradient disc.
     @ViewBuilder
     private func face(accent: Color) -> some View {
-        if #available(macOS 26.0, *) {
+        if reduceTransparency {
+            label.frame(width: 118 * scale, height: 118 * scale)
+                .modifier(GlassSurface(shape: Circle(), tint: accent.opacity(0.6), interactive: true))
+        } else if #available(macOS 26.0, *) {
             label
                 .frame(width: 118 * scale, height: 118 * scale)
                 .glassEffect(.regular.tint(accent.opacity(0.55)).interactive(), in: Circle())
-                .shadow(color: accent.opacity(0.7), radius: (hovering ? 30 : 18) * scale, y: 6 * scale)
+                .shadow(color: accent.opacity(0.32), radius: (hovering ? 16 : 11) * scale, y: 4 * scale)
         } else {
             label
                 .frame(width: 118 * scale, height: 118 * scale)
@@ -302,7 +308,7 @@ struct ScanButton: View {
                             )
                         )
                         .overlay(Circle().stroke(.white.opacity(0.55), lineWidth: 1.5 * scale))
-                        .shadow(color: accent.opacity(0.7), radius: (hovering ? 30 : 18) * scale, y: 6 * scale)
+                        .shadow(color: accent.opacity(0.32), radius: (hovering ? 16 : 11) * scale, y: 4 * scale)
                 }
         }
     }
@@ -322,7 +328,8 @@ struct ScanningView: View {
     /// Same reasoning as HeroArt: a scan running behind another app should not be paying
     /// for animation frames nobody is watching.
     @Environment(\.controlActiveState) private var activeState
-    private var isVisible: Bool { activeState != .inactive }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var isVisible: Bool { activeState != .inactive && !reduceMotion }
 
     var body: some View {
         GeometryReader { geo in
@@ -350,7 +357,7 @@ struct ScanningView: View {
             // wrapped around a squircle fits neither shape well.
             // A slow pulse behind the artwork. Progress that only ticks forward every few
             // seconds reads as stalled; something always moving reads as working.
-            TimelineView(.animation(minimumInterval: nil, paused: !isVisible)) { context in
+            TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !isVisible)) { context in
                 let phase = context.date.timeIntervalSinceReferenceDate
                 let breathe = (sin(phase * 0.85) + 1) / 2
 
@@ -390,7 +397,7 @@ struct ScanningView: View {
                                 .frame(width: max(6, geo.size.width * tick.fraction))
                                 .animation(.easeInOut(duration: 0.35), value: tick.fraction)
                         } else {
-                            TimelineView(.animation(minimumInterval: nil, paused: !isVisible)) { context in
+                            TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !isVisible)) { context in
                                 let phase = context.date.timeIntervalSinceReferenceDate
                                 // Nothing to measure, so a segment sweeps back and forth.
                                 let travel = geo.size.width * 0.7
@@ -434,7 +441,7 @@ struct ScanningView: View {
     @ViewBuilder private var topControl: some View {
         switch mode {
         case .scanning:
-            pill("Back", icon: "chevron.left") { model.returnToSectionHome() }
+            pill("Back", icon: "chevron.left") { model.returnToSectionHome() }.keyboardShortcut(.cancelAction)
         case .cleaning:
             if model.canStopCleanup {
                 pill(model.cleanupStopRequested ? "Stopping after this item" : "Stop after this item",
@@ -470,10 +477,11 @@ struct CompletionView: View {
     @Environment(AppModel.self) private var model
     let summary: CleanupSummary
 
-    private var headlineCaption: String {
-        if summary.pendingInTrash <= 0 { return "freed" }
-        if summary.pendingInTrash >= summary.freed { return "moved to Trash" }
-        return "cleaned up · \(formatBytes(summary.pendingInTrash)) of it in the Trash"
+    private var headline: String {
+        let amount = formatBytes(summary.freed)
+        if summary.pendingInTrash == 0 { return "\(amount) removed" }
+        if summary.pendingInTrash >= summary.freed { return "\(amount) moved to Trash" }
+        return "\(amount) cleaned up"
     }
 
     @State private var landed = false
@@ -482,7 +490,7 @@ struct CompletionView: View {
     var body: some View {
         let accent = model.section.accent
         // With items left behind, the celebration shrinks so the explanations get the room.
-        let compact = !model.cleanupFailures.isEmpty
+        let compact = !model.cleanupFailures.isEmpty || !model.undoEntries.isEmpty || model.undoNote != nil
 
         VStack(spacing: 0) {
             Spacer(minLength: 20)
@@ -499,28 +507,28 @@ struct CompletionView: View {
             // The glow may spill past its frame.
             .frame(height: compact ? 92 : 230)
 
-            // The headline is what was cleaned, Trash included. Leading with "0 KB freed" after
-            // moving gigabytes to the Trash read as a failure; the subtitle says where it went,
-            // and the card below handles getting the space back.
-            Text(formatBytes(summary.freed))
-                .font(.system(size: compact ? 48 : 64, weight: .bold))
-                .foregroundStyle(.white)
-                .padding(.top, compact ? 12 : 28)
+            if let note = model.undoNote {
+                Text(note)
+                    .font(.system(size: 18, weight: .medium))
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 450)
+                    .padding(.top, 16)
+            } else {
+                Text(headline)
+                    .font(.system(size: compact ? 40 : 48, weight: .bold))
+                    .foregroundStyle(.white)
+                    .padding(.top, compact ? 12 : 28)
 
-            Text(headlineCaption)
-                .font(.system(size: 17))
-                .foregroundStyle(.white.opacity(0.72))
-                .padding(.top, 2)
+                Text(summary.detail)
+                    .font(.system(size: 16))
+                    .foregroundStyle(.white.opacity(0.78))
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: 480)
+                    .padding(.top, 6)
+            }
 
-            Text(summary.detail)
-                .font(.system(size: 14))
-                .foregroundStyle(.white.opacity(0.62))
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: 440)
-                .padding(.top, compact ? 8 : 16)
-
-            if compact {
+            if !model.cleanupFailures.isEmpty {
                 // Only scrolls when there is more than fits, so one short note sits naturally.
                 ViewThatFits(in: .vertical) {
                     CleanupFailureList()
@@ -531,57 +539,37 @@ struct CompletionView: View {
                 .layoutPriority(1)
             }
 
-            if summary.pendingInTrash > 0 {
-                // Moving to the Trash does not give the space back yet — saying otherwise
-                // would show an identical before/after and look broken, because it is.
+            if !model.undoEntries.isEmpty || (model.undoNote == nil && summary.pendingInTrash > 0) {
                 VStack(spacing: 12) {
-                    HStack(spacing: 9) {
-                        Image(systemName: "trash.fill")
-                            .font(.system(size: 13))
-                            .foregroundStyle(.white.opacity(0.7))
-                        Text("Still in your Trash, so the space is not back yet.")
-                            .font(.system(size: 13))
-                            .foregroundStyle(.white.opacity(0.8))
+                    if model.undoNote == nil && summary.pendingInTrash < summary.freed {
+                        Label("\(formatBytes(summary.pendingInTrash)) in Trash", systemImage: "trash")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(.white)
                     }
-
-                    Button {
-                        emptying = true
-                    } label: {
-                        HStack(spacing: 8) {
-                            if model.isEmptyingTrash {
-                                ProgressView().controlSize(.small)
+                    HStack(spacing: 12) {
+                        if !model.undoEntries.isEmpty {
+                            Button {
+                                model.undoCleanup()
+                            } label: {
+                                Label(model.restoringEntry == nil ? "Restore from Trash" : "Restoring…",
+                                      systemImage: "arrow.uturn.backward")
                             }
-                            Text(model.isEmptyingTrash
-                                 ? "Emptying Trash…"
-                                 : "Empty Trash to reclaim \(formatBytes(summary.pendingInTrash))")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(.white)
+                            .help("Restore \(model.undoEntries.count) items from this cleanup")
                         }
-                        .padding(.horizontal, 20)
-                        .padding(.vertical, 9)
-                        .glassPill()
+                        if model.undoNote == nil && summary.pendingInTrash > 0 {
+                            Button(model.isEmptyingTrash ? "Emptying Trash…" : "Empty Trash…") {
+                                emptying = true
+                            }
+                            .help("Empty the entire Trash to free space")
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .disabled(model.isEmptyingTrash)
+                    .buttonStyle(GlassButton())
+                    .disabled(model.isEmptyingTrash || model.restoringEntry != nil)
                 }
-                .padding(.horizontal, 26)
-                .padding(.vertical, 18)
+                .padding(.horizontal, 22)
+                .padding(.vertical, 16)
                 .glassCard(14)
-                .padding(.top, compact ? 20 : 26)
-            } else {
-                // The before/after is the proof, so it gets its own card.
-                HStack(spacing: 0) {
-                    FreeSpaceStat(label: "Free before", value: summary.freeBefore, dim: true)
-                    Image(systemName: "arrow.right")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(.white.opacity(0.4))
-                        .padding(.horizontal, 22)
-                    FreeSpaceStat(label: "Free now", value: summary.freeAfter, dim: false)
-                }
-                .padding(.horizontal, 26)
-                .padding(.vertical, 18)
-                .glassCard(14)
-                .padding(.top, compact ? 20 : 26)
+                .padding(.top, 22)
             }
 
             Spacer(minLength: 20)
@@ -598,6 +586,8 @@ struct CompletionView: View {
                     .shadow(color: accent.opacity(0.5), radius: 16, y: 6)
             }
             .buttonStyle(.plain)
+            .keyboardShortcut(.cancelAction)
+            .disabled(model.restoringEntry != nil)
             .padding(.bottom, compact ? 28 : 46)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -612,7 +602,7 @@ struct CompletionView: View {
             titleVisibility: .visible
         ) {
             Button("Empty Trash", role: .destructive) { model.emptyTrash() }
-                .disabled(model.isEmptyingTrash)
+                .disabled(model.isEmptyingTrash || model.restoringEntry != nil)
             Button("Cancel", role: .cancel) { }
         } message: {
             Text("This erases the whole Trash, including anything you put there yourself. It cannot be undone.")
@@ -654,24 +644,6 @@ private struct CleanupFailureList: View {
                     }
                 }
             }
-        }
-    }
-}
-
-private struct FreeSpaceStat: View {
-    let label: String
-    let value: Int64
-    let dim: Bool
-
-    var body: some View {
-        VStack(spacing: 4) {
-            Text(label)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.45))
-            Text(formatBytes(value))
-                .font(.system(size: 20, weight: .semibold))
-                .foregroundStyle(.white.opacity(dim ? 0.55 : 1))
-                .monospacedDigit()
         }
     }
 }

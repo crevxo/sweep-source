@@ -92,8 +92,18 @@ enum SpaceGrowth {
         return path.reversed()
     }
 
+    struct Timeline: Sendable {
+        var weekly: Comparison?
+        var changes: [Comparison]
+    }
+
     static func record(_ tree: SpaceLensScanner.Tree, home: URL = FileUtils.home,
                        now: Date = Date(), calendar: Calendar = .current) async -> Comparison? {
+        await timeline(tree, home: home, now: now, calendar: calendar)?.weekly
+    }
+
+    static func timeline(_ tree: SpaceLensScanner.Tree, home: URL = FileUtils.home,
+                       now: Date = Date(), calendar: Calendar = .current) async -> Timeline? {
         guard tree.complete, !Task.isCancelled else { return nil }
         return await ScanWork.run {
             guard !ScanWork.isCancelled else { return nil }
@@ -108,13 +118,16 @@ enum SpaceGrowth {
                 try JSONEncoder().encode(snapshots).write(to: file, options: .atomic)
             } catch { return nil }
 
-            guard let previous, !ScanWork.isCancelled else { return nil }
+            guard !ScanWork.isCancelled else { return nil }
             let current = snapshot.folders.filter { path, _ in
                 var isDirectory: ObjCBool = false
                 return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && isDirectory.boolValue
             }
-            let folders = compare(current, to: previous, home: home.standardizedFileURL.path)
-            return folders.isEmpty ? nil : Comparison(since: previous.date, folders: folders)
+            let changes = saved.filter { $0.date < now }.sorted { $0.date > $1.date }.prefix(snapshotLimit).map {
+                Comparison(since: $0.date, folders: compare(current, to: $0, home: home.standardizedFileURL.path))
+            }
+            let weekly = changes.first { $0.since == previous?.date && !$0.folders.isEmpty }
+            return Timeline(weekly: weekly, changes: changes)
         }
     }
 }
