@@ -273,6 +273,7 @@ final class AppModel {
     var health: HealthReport = HealthReport(factors: [])
 
     func refreshHealth() {
+        if !scanDates.isEmpty && !AppDelegate.hasVisibleMainWindow() { expireScans() }
         refreshFreeSpace()
         let assessment = healthTrend.record(cpu: stats.liveCPU, memory: stats.liveMemory,
                                             pressure: HealthMonitor.memoryPressureLevel().value,
@@ -420,9 +421,39 @@ final class AppModel {
         return true
     }
 
+    @ObservationIgnored private var scanDates: [Section: Date] = [:]
+
+    private func finishScan(_ tool: Section, at date: Date) {
+        scanDates[tool] = date
+        states[tool] = .done
+    }
+
+    // Leave an open review alone. Check its age when returning to the window or a tool.
+    func expireScans(now: Date = Date()) {
+        guard !storageAlertBusy, pendingCacheReview == nil else { return }
+        for (tool, date) in scanDates where now.timeIntervalSince(date) >= 30 * 60 {
+            scanDates[tool] = nil
+            scanGeneration[tool] = UUID()
+            states[tool] = .idle
+            switch tool {
+            case .smartCare: smartGroups = []
+            case .cleanup: junkGroups = []
+            case .performance: performanceGroups = []
+            case .applications:
+                apps = []
+                selectedApps.removeAll()
+            case .duplicates: duplicateGroups = []
+            case .largeFiles: clutterGroups = []
+            case .spaceLens: resetSpaceLens()
+            case .activity: break
+            }
+        }
+    }
+
     /// Switching tools, from anywhere. Ignored while a scan is in flight.
     func select(_ s: Section) {
         guard scanningSection == nil, !isCleaning else { return }
+        expireScans()
         section = s
     }
 
@@ -583,11 +614,10 @@ final class AppModel {
                 smartGroups = ScanResults.smartCare(junk: junkGroups, startup: performanceGroups,
                                                     duplicates: duplicateGroups)
 
-                states[.cleanup] = .done
-                states[.performance] = .done
-                states[.applications] = .done
-                states[.duplicates] = .done
-                states[.largeFiles] = .done
+                let finished = Date()
+                for tool in [Section.cleanup, .performance, .applications, .duplicates, .largeFiles] {
+                    finishScan(tool, at: finished)
+                }
 
             case .applications:
                 let found9 = await AppScanner.scan(progress: report())
@@ -628,7 +658,7 @@ final class AppModel {
             }
             refreshDiskNumbers()
             Sound.scanComplete()
-            states[target] = .done
+            finishScan(target, at: Date())
         }
     }
 
@@ -836,7 +866,7 @@ final class AppModel {
 
     // MARK: - Cleaning
 
-    func clean(includingSystemFiles: Bool = false) {
+    func clean() {
         guard pendingCacheReview == nil, !offersSystemJunk || systemJunkStatus != .working else { return }
         guard !isCleaning, !isEmptyingTrash, restoringEntry == nil, !updater.isInstalling, !activity.isLoading, activity.persistenceError == nil, scanningSection == nil else { return }
         isCleaning = true
@@ -897,7 +927,7 @@ final class AppModel {
             }
             cleanupFailures = result.failures
             var extra: Int64 = 0
-            if includingSystemFiles && !stop.isCancelled && !result.uninstalledIDs.isEmpty {
+            if target == .applications && !stop.isCancelled && !result.uninstalledIDs.isEmpty {
                 cleanupStop = nil
                 cleanupProgress = CleanupProgress(name: "Removing system files")
                 do {
@@ -916,7 +946,7 @@ final class AppModel {
                         }
                     }
                 } catch PrivilegedHelper.Failure.cancelled {
-                    cleanupFailures.append(CleanupFailure(reason: "System files were left in place because the password prompt was cancelled.", advice: "Clean again and enter your password when asked.", count: 0))
+                    cleanupFailures.append(CleanupFailure(reason: "The app was removed. Its system files were kept because the password prompt was cancelled.", count: 0))
                 } catch {
                     cleanupFailures.append(CleanupFailure(reason: "System files could not be removed: " + String(describing: error), count: 0))
                 }
@@ -1049,17 +1079,11 @@ final class AppModel {
         }
     }
 
-    /// Uninstall, optionally also removing the app's system-level files. Those need an admin
-    /// password, so they are a deliberate second choice rather than something that happens
-    /// silently on every uninstall.
-    func uninstallApps(includingSystemFiles: Bool) {
-        clean(includingSystemFiles: includingSystemFiles)
-    }
-
     /// Space Lens uses the same complete-uninstall pipeline instead of treating an app bundle
     /// like an ordinary folder. This avoids leaving preferences, caches and helpers behind.
     func openUninstaller(for appURL: URL) {
         guard !isCleaning, scanningSection == nil else { return }
+        expireScans()
         section = .applications
         completion = nil
         if let match = apps.first(where: { $0.url.standardizedFileURL == appURL.standardizedFileURL }) {

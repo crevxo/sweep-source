@@ -149,6 +149,18 @@ private struct GroupsList: View {
                     }
                 }
 
+                if model.currentGroups.contains(where: { group in
+                    group.items.contains { !$0.url.path.hasPrefix("/loginitem/") }
+                }) {
+                    Label("Right-click a file for Quick Look or to keep it unchecked on future scans.",
+                          systemImage: "cursorarrow.click")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.white.opacity(0.76))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                }
+
                 ForEach(model.currentGroups) { group in
                     GroupRow(group: group)
                         .disabled(group.isAppCache && model.pendingCacheReview != nil)
@@ -786,16 +798,7 @@ private struct ActionBar: View {
             isPresented: $confirming,
             titleVisibility: .visible
         ) {
-            if model.section == .applications {
-                Button("Uninstall", role: .destructive) {
-                    model.uninstallApps(includingSystemFiles: false)
-                }
-                Button("Uninstall + System Files…", role: .destructive) {
-                    model.uninstallApps(includingSystemFiles: true)
-                }
-            } else {
-                Button(confirmButton, role: .destructive) { model.clean() }
-            }
+            Button(confirmButton, role: .destructive) { model.clean() }
             Button("Cancel", role: .cancel) { }
         } message: {
             Text(confirmMessage)
@@ -833,6 +836,7 @@ private struct ActionBar: View {
     }
 
     private var confirmButton: String {
+        if model.section == .applications { return "Uninstall" }
         if model.cleansSystemJunk { return systemConfirmation.button }
         switch model.removalKind {
         case .disable:   return "Disable"

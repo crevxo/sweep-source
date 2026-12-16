@@ -217,13 +217,23 @@ enum SafetyList {
         return userProtectedKeys.contains { trimmed == $0 || trimmed.hasPrefix($0 + "/") }
     }
 
+    // Both generations of iWork are separately installed App Store apps.
+    static func isIWorkApp(_ identifier: String) -> Bool {
+        switch identifier.lowercased() {
+        case "com.apple.pages", "com.apple.numbers", "com.apple.keynote",
+             "com.apple.iwork.pages", "com.apple.iwork.numbers", "com.apple.iwork.keynote":
+            return true
+        default: return false
+        }
+    }
+
     /// App bundles outside the home folder are removable only through the uninstaller.
     static func canUninstall(_ url: URL) -> Bool {
         let normalized = url.standardizedFileURL
         guard normalized.pathExtension == "app",
               (try? normalized.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink != true,
               let bundle = Bundle(url: normalized),
-              let id = bundle.bundleIdentifier, !id.lowercased().hasPrefix("com.apple."),
+              let id = bundle.bundleIdentifier, !id.lowercased().hasPrefix("com.apple.") || isIWorkApp(id),
               id.lowercased() != Bundle.main.bundleIdentifier?.lowercased(), id.lowercased() != "com.santiago.sweep" else { return false }
         let parent = normalized.deletingLastPathComponent().resolvingSymlinksInPath().path
         if parent == "/Applications" || parent == "/Applications/Utilities" {
@@ -240,7 +250,13 @@ enum SafetyList {
     static func contentCheck(for url: URL, appBundle: Bool = false) -> (String) -> String? {
         let root = url.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath()
             .appendingPathComponent(url.lastPathComponent).path
+        let iWorkContainer = url.deletingLastPathComponent().lastPathComponent == "Containers"
+            && isIWorkApp(url.lastPathComponent)
         return { relative in
+            if iWorkContainer && (relative.hasPrefix("Data/Documents/")
+                || relative.hasPrefix("Data/Library/Autosave Information/")) {
+                return "This app container holds documents or autosaved work."
+            }
             let key = pathKey(root + "/" + relative)
             // System app bundles have been validated separately; still honor explicit exclusions.
             if appBundle && !key.hasPrefix(homeKey + "/") {

@@ -21,7 +21,7 @@ struct AppsList: View {
                 .toggleStyle(GlassCheckboxToggle()).font(.system(size: 12.5)).foregroundStyle(.white.opacity(0.85))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 30)
-            Text("Shared files are always kept.")
+            Text("Uninstall includes app leftovers. Shared files stay.")
                 .font(.system(size: 11)).foregroundStyle(.white.opacity(0.6))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 30)

@@ -68,7 +68,7 @@ struct CleanupPreview: View {
                 Button("Done") { dismiss() }.buttonStyle(GlassButton()).keyboardShortcut(.cancelAction)
             }
             Text(model.section == .applications
-                 ? "Standard uninstall only. Optional system files are checked separately after uninstall."
+                 ? "Sweep also checks for system files after uninstall. Removing them permanently requires admin approval."
                  : "Folders include their contents. Sweep checks files again before removal.")
                 .font(.system(size: 13)).foregroundStyle(.white.opacity(0.75))
             TextField("Filter by name or path", text: $search).textFieldStyle(.roundedBorder)

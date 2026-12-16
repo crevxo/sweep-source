@@ -182,6 +182,31 @@ final class SafetyRegressionTests: XCTestCase {
         return url
     }
 
+    func testPagesUninstallTrashesPrivateFilesButKeepsDocuments() throws {
+        let id = "com.apple.Pages"
+        let url = try app(identifier: id)
+        let cache = try file("Library/Caches/" + id)
+        let document = try file("Library/Containers/" + id + "/Data/Documents/Draft.pages")
+        let container = directory.appending(path: "Library/Containers/" + id)
+        var entry = AppEntry(name: "Pages", url: url, bundleID: id, version: nil,
+                             summary: nil, size: FileUtils.size(of: url), lastUsed: nil)
+        entry.leftovers = [cache, container]
+        let result = run(.init(apps: [entry], selectedApps: [entry.id]))
+        XCTAssertEqual(result.uninstalledIDs, [id])
+        XCTAssertFalse(FileUtils.exists(url))
+        XCTAssertFalse(FileUtils.exists(cache))
+        XCTAssertTrue(FileUtils.exists(document))
+        XCTAssertEqual(result.entries.filter { $0.status == .trashed }.count, 2)
+    }
+
+    func testLegacyPagesRespectsExclusions() throws {
+        let url = try app(identifier: "com.apple.iWork.Pages")
+        XCTAssertTrue(SafetyList.canUninstall(url))
+        SafetyList.userProtectedPaths = [url.path]
+        XCTAssertFalse(SafetyList.canUninstall(url))
+        XCTAssertFalse(SafetyList.isIWorkApp("com.apple.Pages.helper"))
+    }
+
     func testFailedAppUninstallLeavesDataAndRowIntact() throws {
         let url = try app(identifier: "com.apple.fixture")
         let support = try file("support/data")

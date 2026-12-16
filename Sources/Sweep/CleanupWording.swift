@@ -30,6 +30,10 @@ enum CleanupWording {
     static func message(kind: AppModel.RemovalKind, permanent: Bool, permanentBytes: Int64,
                         everyCopy: Bool, applications: Bool) -> String {
         let warning = everyCopy ? "Every copy in at least one duplicate set is selected. No copy will remain. " : ""
+        if applications {
+            let action = permanent ? "are permanently erased" : "go to the Trash"
+            return "The app and its selected support files \(action). Shared and protected files stay. Sweep asks for admin approval before permanently erasing any system files."
+        }
         if kind == .disable {
             return permanent
                 ? "Login items are unregistered. Selected background-agent files are permanently erased and cannot be recovered."
@@ -42,9 +46,7 @@ enum CleanupWording {
         case .mixed:
             return warning + "\(formatBytes(permanentBytes)) is already in your Trash and will be erased permanently. Everything else moves to the Trash and stays recoverable."
         case .trash:
-            return warning + (applications
-                ? "The app and its support files go to the Trash. System-level files need your admin password. Shared or protected files are kept."
-                : "Selected files and entire selected folders go to the Trash. Folder sizes are estimates. You can restore them until you empty the Trash.")
+            return warning + "Selected files and entire selected folders go to the Trash. Folder sizes are estimates. You can restore them until you empty the Trash."
         case .disable: return ""
         }
     }

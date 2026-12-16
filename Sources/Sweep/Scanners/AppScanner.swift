@@ -194,8 +194,11 @@ enum AppScanner {
     }
 
     static func supportFiles(name: String, bundleID: String?, looseChildren: [URL]? = nil) -> [URL] {
-        var found: [URL] = CaskCatalog.leftovers(forAppNamed: name + ".app")
-        var keys: [String] = [name]
+        // iWork shares resources across apps. Match only this version's identifier
+        // and its private extension, never a generic name like "Pages".
+        let iWork = bundleID.map(SafetyList.isIWorkApp) == true
+        var found: [URL] = iWork ? [] : CaskCatalog.leftovers(forAppNamed: name + ".app")
+        var keys: [String] = iWork ? [] : [name]
         if let bundleID { keys.append(bundleID) }
 
         let containers: [(String, String)] = [
@@ -220,6 +223,16 @@ enum AppScanner {
                 let candidate = h.appending(path: folder).appending(path: key + suffix)
                 if FileUtils.exists(candidate) { found.append(candidate) }
             }
+        }
+
+        if iWork, let bundleID {
+            let product = bundleID.split(separator: ".").last.map(String.init) ?? name
+            let extensionID = bundleID + "." + product + "NotificationServiceExtension"
+            for folder in ["Library/Containers", "Library/Application Scripts"] {
+                let extensionFolder = h.appending(path: folder).appending(path: extensionID)
+                if FileUtils.exists(extensionFolder) { found.append(extensionFolder) }
+            }
+            return uniqueSupportPaths(found)
         }
 
         for folder in ["Library/Application Support", "Library/Caches"] {

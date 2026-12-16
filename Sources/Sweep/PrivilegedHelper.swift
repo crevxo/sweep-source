@@ -92,8 +92,11 @@ enum PrivilegedHelper {
 
         let output = try await run(keepingSettings ? "app-traces-keep-settings" : "app-traces", arguments: ids)
         return output.split(whereSeparator: \.isNewline).compactMap { line in
-            let parts = line.split(separator: "|", maxSplits: 1)
-            guard parts.count == 2, let kb = Int64(parts[0]) else { return nil }
+            let parts = line.split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false)
+            guard parts.count == 2, parts[1].hasPrefix("/") else { return nil }
+            // An unreadable directory can be identified even when du cannot size it.
+            let kb = Int64(parts[0]) ?? 0
+            guard kb >= 0, kb <= Int64.max / 1024 else { return nil }
             return AppTrace(path: String(parts[1]), bytes: kb * 1024)
         }
     }
@@ -179,7 +182,13 @@ enum PrivilegedHelper {
         let command = words + "; sweep_status=$?; printf '\\nsweep-status=%s\\n' \"$sweep_status\""
         let escaped = command.replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")
-        process.arguments = ["-e", "do shell script \"\(escaped)\" with administrator privileges"]
+        if operation == "app-traces" || operation == "app-traces-keep-settings" {
+            // Looking for app leftovers is read-only. Request admin access only for removal.
+            process.executableURL = URL(fileURLWithPath: "/bin/bash")
+            process.arguments = ["-c", scriptText, "sweep-privileged", operation] + arguments
+        } else {
+            process.arguments = ["-e", "do shell script \"\(escaped)\" with administrator privileges"]
+        }
 
         let out = Pipe()
         let err = Pipe()

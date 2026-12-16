@@ -35,7 +35,10 @@ struct ContentView: View {
                 transaction.disablesAnimations = true
             }
         }
-        .onAppear { model.surfaceAppeared() }
+        .onAppear {
+            model.expireScans()
+            model.surfaceAppeared()
+        }
         .onDisappear { model.surfaceDisappeared() }
         .sheet(isPresented: $model.showingPermissions) {
             PermissionsView { model.finishOnboarding() }
