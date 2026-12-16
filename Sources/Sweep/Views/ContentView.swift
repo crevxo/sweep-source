@@ -40,8 +40,8 @@ struct ContentView: View {
             model.surfaceAppeared()
         }
         .onDisappear { model.surfaceDisappeared() }
-        .sheet(isPresented: $model.showingPermissions) {
-            PermissionsView { model.finishOnboarding() }
+        .sheet(isPresented: $model.showingPermissions, onDismiss: model.finishOnboarding) {
+            PermissionsView()
         }
     }
 }

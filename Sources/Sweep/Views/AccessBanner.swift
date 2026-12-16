@@ -1,7 +1,5 @@
 import SwiftUI
 
-/// Without Full Disk Access every scan silently under-reports, so say so rather than
-/// letting the user think their Mac is already clean.
 struct AccessBanner: View {
     @Environment(AppModel.self) private var model
 
@@ -12,10 +10,10 @@ struct AccessBanner: View {
                 .foregroundStyle(.orange)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("Sweep can only see part of your disk")
+                Text("Some files may be missing from scans")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.white)
-                Text("macOS hides most of your Library until you allow Full Disk Access. Results will look far smaller than they are.")
+                Text("Full Disk Access lets Sweep check protected caches and app leftovers.")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.white.opacity(0.65))
             }
@@ -25,7 +23,7 @@ struct AccessBanner: View {
             Button {
                 model.reopenPermissions()
             } label: {
-                Text("Fix This")
+                Text("Review Access")
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(.white)
                     .padding(.horizontal, 16)

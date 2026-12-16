@@ -8,14 +8,30 @@ final class LowStorageAlertTests: XCTestCase {
     private func decision(_ free: Int64?, limit: Int = 20, recovered: Bool = false,
                           lastAlert: Date? = nil, elapsed: TimeInterval = 0, busy: Bool = false)
         -> (recovered: Bool, show: Bool) {
-        LowStorageAlert.decision(freeSpace: free, limitGB: limit, recovered: recovered,
+        LowStorageAlert.decision(freeSpace: free, selection: limit, totalSpace: 0, recovered: recovered,
             lastAlert: lastAlert, now: start.addingTimeInterval(elapsed), isBusy: busy)
     }
 
     func testDefaultAndStoredLimits() {
-        XCTAssertEqual(LowStorageAlert.limitGB(nil), 20)
-        for limit in [0, 10, 20, 40] { XCTAssertEqual(LowStorageAlert.limitGB(limit), limit) }
-        for limit in [-1, 1, 30, Int.max] { XCTAssertEqual(LowStorageAlert.limitGB(limit), 20) }
+        XCTAssertEqual(LowStorageAlert.selection(nil), LowStorageAlert.automatic)
+        for limit in [0, 10, 20, 40] { XCTAssertEqual(LowStorageAlert.selection(limit), limit) }
+        for limit in [-1, 1, 30, Int.max] { XCTAssertEqual(LowStorageAlert.selection(limit), LowStorageAlert.automatic) }
+    }
+
+    func testAutomaticThresholdScalesAndFixedSelectionsStayFixed() {
+        for (capacity, expected) in [(128, 5), (256, 10), (512, 20), (1000, 40), (2000, 80)] {
+            let total = Int64(capacity) * gb
+            XCTAssertEqual(LowStorageAlert.automaticLimitGB(totalSpace: total), expected)
+            func shows(_ free: Int64, _ choice: Int) -> Bool {
+                LowStorageAlert.decision(freeSpace: free, selection: choice, totalSpace: total,
+                    recovered: false, lastAlert: nil, now: start, isBusy: false).show
+            }
+            XCTAssertTrue(shows(Int64(expected) * gb - 1, LowStorageAlert.automatic))
+            XCTAssertFalse(shows(Int64(expected) * gb, LowStorageAlert.automatic))
+            XCTAssertTrue(shows(19 * gb, 20))
+            XCTAssertFalse(shows(21 * gb, 20))
+            XCTAssertFalse(shows(0, 0))
+        }
     }
 
     func testOnlyAlertsStrictlyBelowEachEnabledLimit() {

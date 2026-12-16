@@ -526,6 +526,7 @@ private struct RecommendationsCard: View {
 }
 
 private struct SettingsCard: View {
+    @AppStorage("sweep.sound") private var soundsEnabled = true
     @Environment(AppModel.self) private var model
 
     var body: some View {
@@ -536,16 +537,22 @@ private struct SettingsCard: View {
             HStack(alignment: .top, spacing: 36) {
                 column("Alerts") {
                     SettingRow("Low storage") {
-                        SettingMenu(title: "Low storage", selection: $model.lowStorageLimitGB, options: [0, 10, 20, 40]) {
-                            $0 == 0 ? "Off" : "Below \($0) GB"
+                        SettingMenu(title: "Low storage", selection: $model.lowStorageSelection,
+                                    options: LowStorageAlert.options) { choice in
+                            if choice == LowStorageAlert.automatic {
+                                let limit = LowStorageAlert.automaticLimitGB(totalSpace: model.totalSpace)
+                                return limit > 0 ? "Auto · \(limit) GB" : "Auto · 4%"
+                            }
+                            return choice == 0 ? "Off" : "Below \(choice) GB"
                         }
+                        .help("Auto warns when less than 4% of your startup disk is free, rounded to the nearest GB.")
                     }
                     SettingRow("App using a lot of memory") {
-                        SettingMenu(title: "App using a lot of memory", selection: memoryLimit, options: [0, 2, 3, 4, 6, 8, 12]) {
+                        SettingMenu(title: "App using a lot of memory", selection: memoryLimit, options: memoryOptions) {
                             $0 == 0 ? "Off" : "Over \($0) GB"
                         }
                     }
-                    SettingRow("Suggest quitting unused apps", detail: "When memory runs short") {
+                    SettingRow("Suggest quitting unused apps", detail: "When memory runs low or an app’s usage keeps growing") {
                         SettingSwitch(title: "Suggest quitting unused apps", isOn: $memory.suggestsWhenLow)
                     }
                     if memory.suggestsWhenLow {
@@ -559,14 +566,20 @@ private struct SettingsCard: View {
                 column("Cleaning") {
                     SettingRow("Delete permanently",
                                detail: model.deletePermanently
-                                   ? "Nothing Sweep removes can be recovered"
-                                   : "Items go to the Trash first",
+                                   ? "Selected files skip the Trash"
+                                   : "Regular files go to the Trash first",
                                warning: model.deletePermanently) {
                         SettingSwitch(title: "Delete permanently", isOn: $model.deletePermanently,
                                       tint: Color(hex: 0xFF6B6B))
                     }
                     SettingRow("Scan sounds") {
-                        SettingSwitch(title: "Scan sounds", isOn: Binding(get: { Sound.enabled }, set: { Sound.enabled = $0 }))
+                        SettingSwitch(title: "Scan sounds", isOn: $soundsEnabled)
+                    }
+                }
+                column("Privacy") {
+                    SettingRow("Mac permissions") {
+                        Button("Review") { model.reopenPermissions() }
+                            .buttonStyle(GlassButton())
                     }
                 }
                 // Anything muted from a warning is listed here, so "always ignore" is never a
@@ -585,6 +598,10 @@ private struct SettingsCard: View {
             }
             .animation(.easeOut(duration: 0.2), value: memory.suggestsWhenLow)
         }
+    }
+
+    private var memoryOptions: [Int] {
+        Set([0, 2, 3, 4, 6, 8, 12, model.memory.thresholdGB]).sorted()
     }
 
     /// The warning's switch and its limit, as one choice with an Off.

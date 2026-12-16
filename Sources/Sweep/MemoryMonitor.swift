@@ -114,12 +114,12 @@ final class MemoryMonitor {
 
     init() {
         let defaults = UserDefaults.standard
-        enabled = defaults.object(forKey: Self.enabledKey) as? Bool ?? true
+        enabled = defaults.bool(forKey: Self.enabledKey)
 
         let stored = defaults.object(forKey: Self.thresholdKey) as? Int
         // Default to a fifth of the machine's RAM, never below 2 GB.
         let suggested = max(2, Int(ProcessInfo.processInfo.physicalMemory / 1_073_741_824) / 5)
-        thresholdGB = stored ?? suggested
+        thresholdGB = min(max(stored ?? suggested, 1), 1024)
 
         if let raw = defaults.dictionary(forKey: Self.snoozeKey) as? [String: Date] {
             snoozes = raw

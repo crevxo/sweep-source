@@ -1,123 +1,119 @@
 import SwiftUI
 
-/// Shown once on first launch, and reachable afterwards from the access banner.
-/// Sweep cannot grant any of this itself, so the job here is to make each step obvious
-/// and to show honestly whether it worked.
 struct PermissionsView: View {
     @Environment(AppModel.self) private var model
-    var onFinish: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var requesting: Permissions?
+    @State private var results: [Permissions: Bool] = [:]
+
+    private var finishLabel: String {
+        guard model.isFirstLaunch else { return "Done" }
+        if model.hasFullDiskAccess && Permissions.allCases.allSatisfy({ results[$0] == true }) {
+            return "Continue"
+        }
+        return model.hasFullDiskAccess || results.values.contains(true) ? "Skip Remaining" : "Skip for Now"
+    }
 
     var body: some View {
-        VStack(spacing: 0) {
+        VStack(spacing: 14) {
             VStack(spacing: 8) {
-                Image(systemName: "lock.open.fill")
-                    .font(.system(size: 30))
-                    .foregroundStyle(Color(hex: 0xC65CFF))
-
-                Text("Let Sweep see your Mac")
+                if model.isFirstLaunch {
+                    Image(nsImage: NSApplication.shared.applicationIconImage)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFit()
+                        .frame(width: 68, height: 68)
+                        .accessibilityHidden(true)
+                } else {
+                    Image(systemName: "lock.shield")
+                        .font(.system(size: 30))
+                        .foregroundStyle(Section.smartCare.accent)
+                }
+                Text(model.isFirstLaunch ? "Welcome to Sweep" : "Mac permissions")
                     .font(.system(size: 24, weight: .semibold))
-                    .foregroundStyle(.white)
-
-                Text("macOS keeps these locked until you say otherwise. Sweep works without them, but it will miss most of what it is looking for.")
+                Text(model.isFirstLaunch
+                     ? "Start with Smart Care to see what’s taking up space. You’ll review the results before anything is removed."
+                     : "Choose what Sweep can check. You can change access in System Settings › Privacy & Security.")
+                    .multilineTextAlignment(.center)
                     .font(.system(size: 13))
-                    .foregroundStyle(.white.opacity(0.68))
+                    .foregroundStyle(.white.opacity(0.75))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: 408)
+            }
+
+            VStack(spacing: 10) {
+                row("Full Disk Access", detail: "Include protected caches and app leftovers in scans.",
+                    granted: model.hasFullDiskAccess) {
+                    Button("Open Settings") { FileUtils.openFullDiskAccessSettings() }
+                }
+                ForEach(Permissions.allCases) { permission in
+                    row(permission.title, detail: permission.detail, granted: results[permission] == true) {
+                        if results[permission] == false {
+                            Button("Open Settings") { permission.openSettings() }
+                        } else {
+                            Button(requesting == permission ? "Checking…" : (model.isFirstLaunch ? "Allow" : "Check Access")) {
+                                requesting = permission
+                            }
+                            .disabled(requesting != nil)
+                        }
+                    }
+                }
+            }
+            if model.isFirstLaunch {
+                Text("All permissions are optional. You can set them up later in My Activity → Settings.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.7))
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: 430)
             }
-            .padding(.top, 34)
-            .padding(.bottom, 22)
-
-            VStack(spacing: 10) {
-                ForEach(model.permissions.items) { item in
-                    PermissionRow(item: item)
-                }
+            Button { dismiss() } label: {
+                Text(finishLabel)
+                    .font(.system(size: 14, weight: .semibold))
+                    .padding(.horizontal, 32)
+                    .padding(.vertical, 10)
+                    .glassPill(Section.smartCare.accent.opacity(0.55))
             }
-            .padding(.horizontal, 26)
-
-            Spacer(minLength: 18)
-
-            VStack(spacing: 10) {
-                Button(action: onFinish) {
-                    Text(model.permissions.allGranted ? "Start using Sweep" : "Continue anyway")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 34)
-                        .padding(.vertical, 11)
-                        .glassPill(model.permissions.allGranted ? Color(hex: 0x39D96B) : nil)
-                }
-                .buttonStyle(.plain)
-
-                Text("You can change any of this later in System Settings › Privacy & Security.")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.white.opacity(0.45))
-            }
-            .padding(.bottom, 26)
+            .buttonStyle(.plain)
+            .keyboardShortcut(.defaultAction)
         }
+        .foregroundStyle(.white)
+        .padding(22)
         .frame(width: 520)
-        .background(
-            LinearGradient(colors: Section.smartCare.gradient,
-                           startPoint: .topLeading, endPoint: .bottomTrailing)
-        )
-        .task {
-            model.permissions.refresh()
+        .background(BackgroundGradient(section: .smartCare))
+        .task(id: requesting) {
+            guard let permission = requesting else { return }
+            let granted = await permission.request()
+            guard !Task.isCancelled else { return }
+            results[permission] = granted
+            requesting = nil
         }
-        .onReceive(Timer.publish(every: 2, on: .main, in: .common).autoconnect()) { _ in
-            // Full Disk Access is granted in another app entirely, so poll while this is open.
-            model.permissions.refresh()
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            model.hasFullDiskAccess = FileUtils.hasFullDiskAccess()
+            // Recheck a denied permission after the user visits Settings.
+            if requesting == nil { results = results.filter { $0.value } }
         }
     }
-}
 
-private struct PermissionRow: View {
-    @Environment(AppModel.self) private var model
-    let item: Permissions.Item
-
-    private var granted: Bool { item.state == .granted }
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 13) {
-            Image(systemName: granted ? "checkmark.circle.fill" : "circle.dashed")
-                .font(.system(size: 17))
-                .foregroundStyle(granted ? Color(hex: 0x39D96B) : .white.opacity(0.45))
-                .padding(.top, 1)
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(item.title)
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(.white)
-                Text(item.why)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.white.opacity(0.62))
+    private func row(_ title: String, detail: String, granted: Bool,
+                     @ViewBuilder action: () -> some View) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.system(size: 13.5, weight: .semibold))
+                Text(detail)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.72))
                     .fixedSize(horizontal: false, vertical: true)
             }
-
-            Spacer(minLength: 8)
-
+            Spacer(minLength: 4)
             if granted {
-                Text("Granted")
-                    .font(.system(size: 11.5, weight: .semibold))
+                Label("Granted", systemImage: "checkmark.circle.fill")
+                    .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(Color(hex: 0x39D96B))
             } else {
-                Button {
-                    if item.manualOnly {
-                        model.permissions.openPrivacySettings(for: item.id)
-                    } else {
-                        model.permissions.request(item.id)
-                    }
-                } label: {
-                    Text(item.manualOnly ? "Open Settings" : "Allow")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 6)
-                        .glassPill()
-                }
-                .buttonStyle(.plain)
+                action().buttonStyle(GlassButton())
             }
         }
-        .padding(13)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
         .glassCard(12)
     }
 }

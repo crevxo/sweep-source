@@ -19,16 +19,17 @@ final class AppModel {
     let healthHistory = HealthHistory()
     let memory = MemoryMonitor()
     let stats = SystemStats()
-    let permissions = Permissions()
     let updater = UpdateChecker()
     let storage = StorageOverview()
 
     /// Shown once, the first time Sweep is opened.
-    var showingPermissions: Bool = !UserDefaults.standard.bool(forKey: "sweep.onboarded")
+    private(set) var isFirstLaunch = !UserDefaults.standard.bool(forKey: "sweep.onboarded")
+    var showingPermissions = false
 
     func finishOnboarding() {
         UserDefaults.standard.set(true, forKey: "sweep.onboarded")
         showingPermissions = false
+        isFirstLaunch = false
     }
 
     /// The heavy readings (network, top process, ping, Trash, free space) spawn processes or
@@ -83,11 +84,12 @@ final class AppModel {
     }
 
     func reopenPermissions() {
-        permissions.refresh()
+        hasFullDiskAccess = FileUtils.hasFullDiskAccess()
         showingPermissions = true
     }
 
     init() {
+        showingPermissions = isFirstLaunch
         Sound.discardRetiredPreferences()
         // Wired here rather than from the main window: Sweep runs from the menu bar with no
         // window open, and the alert's Quit button was dead until that window had appeared.
@@ -180,7 +182,7 @@ final class AppModel {
     /// Whether Clean in Cleanup and Smart Care also clears system junk. It rides along with
     /// the main Clean so there is one button and one password prompt, at the moment of
     /// cleaning, rather than a separate check and a separate clean further down the page.
-    var includeSystemJunk: Bool = UserDefaults.standard.object(forKey: "sweep.includeSystemJunk") as? Bool ?? true {
+    var includeSystemJunk: Bool = UserDefaults.standard.bool(forKey: "sweep.includeSystemJunk") {
         didSet { UserDefaults.standard.set(includeSystemJunk, forKey: "sweep.includeSystemJunk") }
     }
 
@@ -335,11 +337,12 @@ final class AppModel {
     var totalSpace: Int64 = 0
     @ObservationIgnored private var lastFreeSpaceRead: TimeInterval?
     @ObservationIgnored private var readingFreeSpace = false
+    @ObservationIgnored private var needsDiskRefresh = false
 
-    var lowStorageLimitGB: Int = LowStorageAlert.limitGB(UserDefaults.standard.object(forKey: "sweep.storage.limitGB") as? Int) {
+    var lowStorageSelection = LowStorageAlert.selection(UserDefaults.standard.object(forKey: "sweep.storage.limitGB") as? Int) {
         didSet {
-            UserDefaults.standard.set(lowStorageLimitGB, forKey: "sweep.storage.limitGB")
-            if lowStorageLimitGB != oldValue {
+            UserDefaults.standard.set(lowStorageSelection, forKey: "sweep.storage.limitGB")
+            if lowStorageSelection != oldValue {
                 // A new limit starts fresh: alert the next time space is below it.
                 storageRecovered = false
                 lastStorageAlert = nil
@@ -360,7 +363,7 @@ final class AppModel {
     private func refreshFreeSpace(force: Bool = false, then done: (() -> Void)? = nil) {
         let now = ProcessInfo.processInfo.systemUptime
         guard force ? !readingFreeSpace : LowStorageAlert.shouldRead(isForeground: stats.isForeground,
-            enabled: lowStorageLimitGB != 0, isReading: readingFreeSpace,
+            enabled: lowStorageSelection != 0, isReading: readingFreeSpace,
             lastRead: lastFreeSpaceRead, now: now) else { return }
         lastFreeSpaceRead = now
         readingFreeSpace = true
@@ -374,14 +377,19 @@ final class AppModel {
                         total: values?.volumeTotalCapacity)
             }.value
             readingFreeSpace = false
-            // An explicit disk refresh may have returned a newer figure while this was waiting.
-            guard lastFreeSpaceRead == now else { return }
+            // A clean or restore may have completed during this read. Coalesce
+            // repeated refreshes and pass the health callback to the fresh read.
+            if needsDiskRefresh {
+                needsDiskRefresh = false
+                refreshFreeSpace(force: true, then: done)
+                return
+            }
             if let total = reading.total, totalSpace != Int64(total) { totalSpace = Int64(total) }
             guard let free = reading.free, free >= 0 else { return }
             if freeSpace != free { freeSpace = free }
             done?()
             let date = Date()
-            let decision = LowStorageAlert.decision(freeSpace: free, limitGB: lowStorageLimitGB,
+            let decision = LowStorageAlert.decision(freeSpace: free, selection: lowStorageSelection, totalSpace: totalSpace,
                 recovered: storageRecovered, lastAlert: lastStorageAlert, now: date,
                 isBusy: storageAlertBusy)
             if decision.show {
@@ -1273,11 +1281,11 @@ final class AppModel {
 
     func refreshDiskNumbers() {
         hasFullDiskAccess = FileUtils.hasFullDiskAccess()
-        totalSpace = FileUtils.totalSpace()
-        // Read directly rather than through the sample: an explicit refresh must update free
-        // space even if no window happens to be visible at that instant.
-        freeSpace = FileUtils.freeSpace()
-        lastFreeSpaceRead = ProcessInfo.processInfo.systemUptime
+        if readingFreeSpace {
+            needsDiskRefresh = true
+        } else {
+            refreshFreeSpace(force: true)
+        }
         stats.sample()
     }
 }

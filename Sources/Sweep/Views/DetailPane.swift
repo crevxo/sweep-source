@@ -184,21 +184,22 @@ struct HeroArt: View {
     private var isVisible: Bool { activeState != .inactive && !reduceMotion }
 
     var body: some View {
+        let artwork = art
         if floats, isVisible {
             // The bob is derived from the clock rather than a repeatForever animation: SwiftUI
             // cancels repeating animations when another one touches the same view, so hovering
             // used to stop the float dead and it never started again.
-            TimelineView(.animation(minimumInterval: 1.0 / 30)) { context in
+            TimelineView(.animation) { context in
                 let seconds = context.date.timeIntervalSinceReferenceDate
                 let bob = sin(seconds * 2 * .pi / 3.4) * 9 * scale
-                art(bob: bob)
+                artwork.offset(y: bob)
             }
         } else {
-            art(bob: 0)
+            artwork
         }
     }
 
-    private func art(bob: Double) -> some View {
+    private var art: some View {
         ZStack {
             // The bloom drifts the opposite way, which sells the depth.
             Circle()
@@ -211,6 +212,7 @@ struct HeroArt: View {
             ZStack {
                 GlassPlate(shape: RoundedRectangle(cornerRadius: 62 * scale, style: .continuous),
                            accent: section.accent, scale: scale)
+                    .blur(radius: 0.35)
 
                 // Sits a touch proud of the box so it catches the light as things move.
                 // Lit from the top, with a tight contact shadow and a long soft one in the
@@ -230,17 +232,18 @@ struct HeroArt: View {
                     .offset(x: tilt.width * 9 * scale, y: tilt.height * 7 * scale)
             }
             .frame(width: 190 * scale, height: 190 * scale)
-            // One offscreen pass for the blurred glow and both shadows, instead of each
-            // being composited separately on every frame of the float.
-            .drawingGroup()
+            // Rotate the vector rim before rasterizing so its sloped edges are antialiased.
+            // Leave room for the rotated corners and transparent pixels around the plate.
             .rotationEffect(.degrees(-8))
+            .padding(16 * scale)
+            .drawingGroup()
+            .padding(-16 * scale)
             .rotation3DEffect(.degrees(tilt.height * -11), axis: (x: 1, y: 0, z: 0), perspective: 0.6)
             .rotation3DEffect(.degrees(tilt.width * 13),   axis: (x: 0, y: 1, z: 0), perspective: 0.6)
             .offset(x: tilt.width * 10 * scale, y: tilt.height * 7 * scale)
             .shadow(color: section.accent.opacity(0.6), radius: 40 * scale, y: 18 * scale)
         }
         .animation(.spring(response: 0.55, dampingFraction: 0.72), value: tilt)
-        .offset(y: bob)
     }
 }
 
@@ -357,20 +360,19 @@ struct ScanningView: View {
             // wrapped around a squircle fits neither shape well.
             // A slow pulse behind the artwork. Progress that only ticks forward every few
             // seconds reads as stalled; something always moving reads as working.
-            TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !isVisible)) { context in
+            let artwork = HeroArt(section: model.section, floats: false, scale: scale)
+                .frame(width: 230 * scale, height: 230 * scale)
+                .matchedGeometryEffect(id: "heroSquircle", in: heroShape)
+            let glow = Circle()
+                .fill(accent)
+                .frame(width: 210 * scale, height: 210 * scale)
+                .blur(radius: 45 * scale)
+            TimelineView(.animation(paused: !isVisible)) { context in
                 let phase = context.date.timeIntervalSinceReferenceDate
-                let breathe = (sin(phase * 0.85) + 1) / 2
-
+                let breathe = isVisible ? (sin(phase * 0.85) + 1) / 2 : 0.5
                 ZStack {
-                    Circle()
-                        .fill(accent.opacity(0.16 + breathe * 0.14))
-                        .frame(width: 210 * scale, height: 210 * scale)
-                        .blur(radius: 45 * scale)
-
-                    HeroArt(section: model.section, floats: false, scale: scale)
-                        .frame(width: 230 * scale, height: 230 * scale)
-                        .matchedGeometryEffect(id: "heroSquircle", in: heroShape)
-                        .scaleEffect(0.985 + breathe * 0.03)
+                    glow.opacity(0.16 + breathe * 0.14)
+                    artwork.scaleEffect(0.985 + breathe * 0.03)
                 }
             }
             .frame(width: 230 * scale, height: 230 * scale)
@@ -397,7 +399,7 @@ struct ScanningView: View {
                                 .frame(width: max(6, geo.size.width * tick.fraction))
                                 .animation(.easeInOut(duration: 0.35), value: tick.fraction)
                         } else {
-                            TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !isVisible)) { context in
+                            TimelineView(.animation(paused: !isVisible)) { context in
                                 let phase = context.date.timeIntervalSinceReferenceDate
                                 // Nothing to measure, so a segment sweeps back and forth.
                                 let travel = geo.size.width * 0.7

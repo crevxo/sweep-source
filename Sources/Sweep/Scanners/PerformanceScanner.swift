@@ -57,7 +57,8 @@ enum PerformanceScanner {
 
         progress("Login items", 0.2)
         var loginItems: [ScanItem] = []
-        for name in loginItemNames() {
+        let names = loginItemNames()
+        for name in names ?? [] {
             loginItems.append(ScanItem(
                 name: name,
                 url: URL(fileURLWithPath: "/loginitem/\(name)"),   // marker, never touched on disk
@@ -69,9 +70,11 @@ enum PerformanceScanner {
         groups.append(ScanGroup(
             name: "Login Items",
             icon: "power",
-            note: loginItems.isEmpty
-                ? "None found. Newer apps register startup differently and stay invisible here — check System Settings › General › Login Items."
-                : "Apps that launch themselves when you log in.",
+            note: names == nil
+                ? "Couldn’t check login items. Review Automation in My Activity › Settings."
+                : loginItems.isEmpty
+                    ? "No classic login items found. See System Settings › General › Login Items for newer apps."
+                    : "Apps that launch when you log in.",
             items: loginItems,
             expanded: true
         ))
@@ -116,7 +119,7 @@ enum PerformanceScanner {
     ///
     /// The call needs Automation permission, and if macOS has not granted it the AppleScript
     /// can block indefinitely — so it runs on a short leash and gives up rather than hanging.
-    private static func loginItemNames() -> [String] {
+    private static func loginItemNames() -> [String]? {
         let script = "JSON.stringify(Application('System Events').loginItems.name())"
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
@@ -124,7 +127,7 @@ enum PerformanceScanner {
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
-        guard (try? process.run()) != nil else { return [] }
+        guard (try? process.run()) != nil else { return nil }
 
         let deadline = Date().addingTimeInterval(4)
         while process.isRunning && Date() < deadline {
@@ -132,11 +135,11 @@ enum PerformanceScanner {
         }
         if process.isRunning {
             process.terminate()
-            return []
+            return nil
         }
 
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        guard process.terminationStatus == 0 else { return [] }
+        guard process.terminationStatus == 0 else { return nil }
 
         return parseLoginItemNames(data)
     }

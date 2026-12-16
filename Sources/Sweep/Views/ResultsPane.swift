@@ -529,8 +529,8 @@ private struct SystemJunkPanel: View {
             return "Could not reach it: \(message)"
         default:
             return model.includeSystemJunk
-                ? "macOS's own caches and logs. Cleaned with everything else; Clean asks for your admin password."
-                : "macOS's own caches and logs. Tick to include them when you press Clean."
+                ? "System files are permanently erased with admin approval."
+                : "Optional. Include system caches and logs with admin approval."
         }
     }
 
