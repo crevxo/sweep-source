@@ -132,10 +132,10 @@ final class OldProjectFilesTests: XCTestCase {
 
     func testAllSupportedFolderTypesAreFound() throws {
         let project = try project()
-        for proof in ["Package.swift", "Cargo.toml", "Podfile", "requirements.txt"] {
+        for proof in Set(OldProjectFiles.proofFiles.values.flatMap { $0 }) {
             try file(proof, in: project)
         }
-        for folder in [".build", "target", "Pods", ".venv", "venv"] {
+        for folder in OldProjectFiles.proofFiles.keys {
             try file(folder + "/dependency.txt", in: project)
         }
         try age(project)

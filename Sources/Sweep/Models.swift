@@ -2,6 +2,7 @@ import Foundation
 
 /// One removable thing found by a scan.
 struct ScanItem: Identifiable, Hashable {
+    var agent: LaunchAgentInfo?
     let id = UUID()
     var name: String
     var url: URL
@@ -47,6 +48,7 @@ struct ScanGroup: Identifiable {
     var expanded: Bool = false
     var duplicateKind: DuplicateKind? = nil
     var isAppCache = false
+    var isBackgroundHelpers = false
 
     var total: Int64 { items.reduce(0) { $0 + $1.size } }
     var selectedTotal: Int64 { items.lazy.filter(\.selected).reduce(0) { $0 + $1.size } }

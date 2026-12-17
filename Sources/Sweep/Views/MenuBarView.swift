@@ -211,8 +211,8 @@ struct MenuBarView: View {
             Divider().overlay(.white.opacity(0.12))
 
             HStack(spacing: 8) {
-                MenuAction(title: "Open Sweep", icon: "sparkles") { openMain(.smartCare) }
-                MenuAction(title: "Smart Scan", icon: "bolt.fill") {
+                MenuAction(title: "Open Sweep", icon: Image(nsImage: SweepMark.menuBarImage)) { openMain(.smartCare) }
+                MenuAction(title: "Smart Scan", icon: Image(systemName: Section.smartCare.icon)) {
                     openMain(.smartCare)
                     model.scan()
                 }
@@ -390,13 +390,14 @@ private struct StatTile: View {
 
 private struct MenuAction: View {
     var title: String
-    var icon: String
+    var icon: Image
     var action: () -> Void
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: 6) {
-                Image(systemName: icon).font(.system(size: 11, weight: .semibold))
+                icon.renderingMode(.template).resizable().scaledToFit()
+                    .frame(width: 13, height: 13).accessibilityHidden(true)
                 Text(title).font(.system(size: 12, weight: .medium))
             }
             .foregroundStyle(.white)

@@ -2,6 +2,8 @@ import SwiftUI
 
 struct AppsList: View {
     @Environment(AppModel.self) private var model
+    @State private var showUpdates = false
+    @State private var changedApps = false
     @State private var search = ""
     @State private var staleOnly = false
 
@@ -49,6 +51,15 @@ struct AppsList: View {
                 .tint(model.section.accent)
 
                 Spacer()
+                Button("App Updates") { showUpdates = true }
+                    .buttonStyle(GlassButton())
+                    .disabled(!model.selectedApps.isEmpty)
+                    .help(model.selectedApps.isEmpty ? "Check for updates" : "Clear uninstall selections first")
+            }
+            .sheet(isPresented: $showUpdates, onDismiss: {
+                if changedApps { changedApps = false; model.finishAppUpdates() }
+            }) {
+                AppUpdatesView(changedApps: $changedApps)
             }
             .padding(.horizontal, 30)
 

@@ -29,6 +29,17 @@ enum CaskCatalog {
         return patterns.flatMap(resolve)
     }
 
+    // Sweeping every app's wildcard parents opens unrelated protected folders.
+    // Only the explicit uninstaller needs those broad vendor-specific patterns.
+    static func orphanCandidates(forAppNamed name: String) -> [URL] {
+        (catalog[name] ?? []).filter(hasFixedParent).flatMap(resolve)
+    }
+
+    static func hasFixedParent(_ pattern: String) -> Bool {
+        let parent = (pattern as NSString).deletingLastPathComponent
+        return !parent.contains("*") && !parent.contains("?")
+    }
+
     static func overlaps(_ first: URL, _ second: URL) -> Bool {
         let a = first.standardizedFileURL.resolvingSymlinksInPath().path
         let b = second.standardizedFileURL.resolvingSymlinksInPath().path

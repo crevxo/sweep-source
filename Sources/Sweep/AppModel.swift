@@ -101,7 +101,7 @@ final class AppModel {
         Task { await healthHistory.load() }
         updater.canInstall = { [weak self] in
             guard let self else { return false }
-            return !self.isCleaning && !self.isEmptyingTrash && self.restoringEntry == nil && self.scanningSection == nil && !self.activity.isLoading
+            return !self.installingAppUpdate && !self.isCleaning && !self.isEmptyingTrash && self.restoringEntry == nil && self.scanningSection == nil && !self.activity.isLoading
         }
         stats.start()
         observeWindowVisibility()
@@ -357,7 +357,7 @@ final class AppModel {
 
     var storageAlertBusy: Bool {
         scanningSection != nil || isCleaning || isEmptyingTrash || restoringEntry != nil
-            || spaceLoading != nil || systemJunkStatus == .working || updater.isInstalling
+            || spaceLoading != nil || systemJunkStatus == .working || updater.isInstalling || installingAppUpdate
     }
 
     private func refreshFreeSpace(force: Bool = false, then done: (() -> Void)? = nil) {
@@ -513,6 +513,24 @@ final class AppModel {
     }
 
     var selectedApps: Set<UUID> = []
+    private(set) var installingAppUpdate = false
+
+    func installAppUpdate(_ offer: AppUpdates.Offer) async throws {
+        guard section == .applications, scanningSection == nil, !isCleaning, !isEmptyingTrash,
+              restoringEntry == nil, !updater.isInstalling, !installingAppUpdate, selectedApps.isEmpty
+        else { throw AppUpdates.Failure.changed }
+        let inventory = apps
+        installingAppUpdate = true
+        defer { installingAppUpdate = false }
+        try await Task.detached(priority: .userInitiated) {
+            try AppUpdates.install(offer, apps: inventory)
+        }.value
+    }
+
+    func finishAppUpdates() {
+        invalidateOtherSections(except: .activity)
+        if section == .applications { scan() }
+    }
 
     /// What will actually happen to the current selection, so the confirmation can say so
     /// instead of promising the Trash for things that are about to be erased outright.
@@ -556,7 +574,7 @@ final class AppModel {
 
     func scan() {
         let target = section
-        guard target != .activity, !isCleaning, restoringEntry == nil, !updater.isInstalling else { return }
+        guard target != .activity, !isCleaning, restoringEntry == nil, !updater.isInstalling, !installingAppUpdate else { return }
         // One at a time. A second scan started elsewhere would fight this one for the disk.
         guard scanningSection == nil || scanningSection == target else { return }
         cancelCacheReview()
@@ -876,7 +894,7 @@ final class AppModel {
 
     func clean() {
         guard pendingCacheReview == nil, !offersSystemJunk || systemJunkStatus != .working else { return }
-        guard !isCleaning, !isEmptyingTrash, restoringEntry == nil, !updater.isInstalling, !activity.isLoading, activity.persistenceError == nil, scanningSection == nil else { return }
+        guard !isCleaning, !isEmptyingTrash, restoringEntry == nil, !updater.isInstalling, !installingAppUpdate, !activity.isLoading, activity.persistenceError == nil, scanningSection == nil else { return }
         isCleaning = true
         cleaningSection = section
         cleanupFailures = []
@@ -1020,7 +1038,7 @@ final class AppModel {
 
     func undoCleanup() {
         guard let first = undoEntries.first, restoringEntry == nil, !isCleaning,
-              !isEmptyingTrash, !updater.isInstalling, scanningSection == nil else { return }
+              !isEmptyingTrash, !updater.isInstalling, !installingAppUpdate, scanningSection == nil else { return }
         restoringEntry = first.id
         let entries = undoEntries
         Task {
@@ -1047,7 +1065,7 @@ final class AppModel {
     }
 
     func restore(_ entry: CleanupEntry) {
-        guard restoringEntry == nil, !isCleaning, !isEmptyingTrash, !updater.isInstalling else { return }
+        guard restoringEntry == nil, !isCleaning, !isEmptyingTrash, !updater.isInstalling, !installingAppUpdate else { return }
         restoringEntry = entry.id
         restoreMessage = nil
         Task {
@@ -1185,7 +1203,7 @@ final class AppModel {
     var trashNote: String?
 
     func emptyTrash() {
-        guard !isEmptyingTrash, !isCleaning, restoringEntry == nil, !updater.isInstalling, !activity.isLoading, activity.persistenceError == nil, scanningSection == nil else {
+        guard !isEmptyingTrash, !isCleaning, restoringEntry == nil, !updater.isInstalling, !installingAppUpdate, !activity.isLoading, activity.persistenceError == nil, scanningSection == nil else {
             trashNote = "Busy, try again shortly"
             return
         }

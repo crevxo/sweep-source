@@ -25,9 +25,11 @@ final class CleanupWorkflowTests: XCTestCase {
 
     func testSingleScanIncludesAppCachesAndOptionalDeveloperFiles() throws {
         let rules = JunkScanner.rules
-        XCTAssertEqual(rules.filter(\.isAppCache).map(\.name), ["User Cache Files", "Browser Caches"])
+        XCTAssertEqual(rules.filter(\.isAppCache).map(\.name), ["User Cache Files", "Browser Caches",
+            "Additional Browser Profiles", "Desktop App Caches", "Older App Build Caches"])
         for name in ["Xcode Archives", "Old Project Files", "Simulator Devices",
-                     "Mail Attachments", "Saved Application State", "Other Caches"] {
+                     "Mail Attachments", "Saved Application State", "Other Caches", "Additional Browser Profiles",
+                     "Desktop App Caches", "Older App Build Caches", "Developer Downloads"] {
             XCTAssertFalse(try XCTUnwrap(rules.first { $0.name == name }).onByDefault)
         }
     }

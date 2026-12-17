@@ -43,26 +43,12 @@ enum JunkScanner {
             "Library/Application Support/Arc/User Data",
             "Library/Application Support/Chromium"
         ]
-        let cacheFolders = ["Cache", "Code Cache", "GPUCache", "DawnGraphiteCache",
-                            "DawnWebGPUCache", "Service Worker/CacheStorage"]
-
-        var found: [URL] = []
-        for root in chromiumRoots {
-            let base = FileUtils.home.appending(path: root)
-            guard FileUtils.exists(base) else { continue }
-            let profiles = FileUtils.children(of: base, includeHidden: false).filter { url in
-                let name = url.lastPathComponent
-                return name == "Default" || name.hasPrefix("Profile ") || name == "Guest Profile"
-            }
-            for profile in profiles {
-                found += cacheFolders.map { profile.appending(path: $0) }
-            }
-        }
+        var found = chromiumRoots.flatMap { ExtraCaches.browserFolders(h.appending(path: $0)) }
 
         // Firefox keeps its cache outside Application Support entirely.
         let firefox = FileUtils.home.appending(path: "Library/Caches/Firefox/Profiles")
         if FileUtils.exists(firefox) {
-            found += FileUtils.children(of: firefox, includeHidden: false)
+            found += FileUtils.children(of: firefox, includeHidden: false).map { $0.appending(path: "cache2") }.filter(ExtraCaches.directory)
         }
         return found.filter { FileUtils.exists($0) }
     }
@@ -249,7 +235,7 @@ enum JunkScanner {
                 sources: [.olderThan(h.appending(path: "Downloads"), days: 90, minSize: 10 * 1024 * 1024)],
                 onByDefault: false
             )
-        ]
+        ] + ExtraCaches.rules(home: h)
     }
 
     /// Runs every rule, reporting the group name as each one starts.
@@ -275,7 +261,7 @@ enum JunkScanner {
         ("/Arc/User Data/", "company.thebrowser.browser"),
         ("/Chromium/", "org.chromium.chromium"),
         ("/Caches/Firefox/", "org.mozilla.firefox")
-    ]
+    ] + (ExtraCaches.profiles + ExtraCaches.desktop).map { ("/Application Support/" + $0.folder + "/", $0.id) }
 
     /// Vendor folders directly inside ~/Library/Caches that hold a browser's main cache.
     static let browserCacheFolders = [
@@ -294,6 +280,11 @@ enum JunkScanner {
         var name = url.lastPathComponent.lowercased()
         if name.hasSuffix(".savedstate") { name.removeLast(".savedstate".count) }
         if let app = running[name] { return app }
+        if url.deletingLastPathComponent().lastPathComponent == "Caches" {
+            for browser in ExtraCaches.profiles where browser.folder.split(separator: "/").first?.lowercased() == name {
+                if let app = running[browser.id] { return app }
+            }
+        }
         if url.deletingLastPathComponent().lastPathComponent == "Caches",
            let id = browserCacheFolders[name], let app = running[id] { return app }
         for owner in browserOwners where (url.path + "/").contains(owner.fragment) {

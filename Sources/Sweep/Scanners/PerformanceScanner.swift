@@ -47,7 +47,7 @@ enum PerformanceScanner {
         )
     ]
 
-    /// Login items and background agents, as two groups.
+    /// Keep missing startup targets separate from working background helpers.
     static func scan(progress: @escaping ProgressReport) async -> [ScanGroup] {
         await ScanWork.run { collect(progress: progress) }
     }
@@ -63,7 +63,7 @@ enum PerformanceScanner {
                 name: name,
                 url: URL(fileURLWithPath: "/loginitem/\(name)"),   // marker, never touched on disk
                 size: 0,
-                detail: "Opens automatically when you log in",
+                detail: "Open at login",
                 selected: false
             ))
         }
@@ -85,29 +85,31 @@ enum PerformanceScanner {
             let dir = h.appending(path: folder)
             guard FileUtils.exists(dir) else { continue }
             for plist in FileUtils.children(of: dir) where plist.pathExtension == "plist" {
-                // An agent pointing at a binary that no longer exists cannot do anything except
-                // make macOS complain at every login, so those are safe to tick by default.
-                let broken = targetIsMissing(plist)
-                agents.append(ScanItem(
-                    name: friendlyAgentName(plist),
-                    url: plist,
-                    size: FileUtils.size(of: plist),
-                    detail: broken
-                        ? "Broken — points at software that is no longer installed"
-                        : "Runs in the background · \(plist.lastPathComponent)",
-                    selected: broken
-                ))
+                let agent = LaunchAgentInfo.read(plist)
+                let broken = agent?.missing == true
+                let name = friendlyAgentName(plist)
+                let owner = agent?.owner.flatMap { name.localizedCaseInsensitiveContains($0) ? nil : $0 }
+                let detail = broken ? "Target missing · Review before removing" : agent?.trigger
+                var item = ScanItem(name: name, url: plist, size: FileUtils.size(of: plist),
+                                    detail: [owner, detail ?? plist.lastPathComponent].compactMap { $0 }.joined(separator: " · "),
+                                    selected: false)
+                item.agent = agent
+                agents.append(item)
             }
         }
         if !agents.isEmpty {
             agents.sort { $0.name < $1.name }
-            groups.append(ScanGroup(
-                name: "Background Items",
-                icon: "gearshape.2.fill",
-                note: "Helpers that run whether or not their app is open.",
-                items: agents,
-                expanded: true
-            ))
+            let missing = agents.filter { $0.agent?.missing == true }
+            if !missing.isEmpty {
+                groups.append(ScanGroup(name: "Missing Startup Targets", icon: "questionmark.folder",
+                                        note: "These helpers point to missing files. Review before removal.",
+                                        items: missing, expanded: true))
+            }
+            let helpers = agents.filter { $0.agent?.missing != true }
+            if !helpers.isEmpty {
+                groups.append(ScanGroup(name: "Background Helpers", icon: "gearshape.2.fill",
+                                        items: helpers, isBackgroundHelpers: true))
+            }
         }
 
         progress("Done", 1)
@@ -150,24 +152,7 @@ enum PerformanceScanner {
 
     /// True when the agent launches something that is not on disk any more.
     static func targetIsMissing(_ plist: URL) -> Bool {
-        guard let data = try? Data(contentsOf: plist),
-              let parsed = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
-        else { return false }
-
-        var program: String?
-        if let direct = parsed["Program"] as? String {
-            program = direct
-        } else if let arguments = parsed["ProgramArguments"] as? [String], let first = arguments.first {
-            program = first
-        }
-
-        guard var path = program, !path.isEmpty else { return false }
-        if path.hasPrefix("~") {
-            path = FileUtils.home.path(percentEncoded: false) + String(path.dropFirst(1))
-        }
-        // Bare command names are resolved via PATH at launch, so absence proves nothing.
-        guard path.hasPrefix("/") else { return false }
-        return !FileManager.default.fileExists(atPath: path)
+        LaunchAgentInfo.read(plist)?.missing == true
     }
 
     /// Turns "com.spotify.webhelper.plist" into "Spotify webhelper".

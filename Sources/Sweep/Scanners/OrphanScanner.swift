@@ -394,7 +394,7 @@ enum OrphanScanner {
             if ScanWork.isCancelled { return [] }
             checked += 1
             if checked % 64 == 0 && Date() > deadline { break }
-            let leftovers = CaskCatalog.leftovers(forAppNamed: appName).filter { candidate in
+            let leftovers = CaskCatalog.orphanCandidates(forAppNamed: appName).filter { candidate in
                 !claimedIndex.overlaps(candidate)
             }
             guard !leftovers.isEmpty else { continue }

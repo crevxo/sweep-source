@@ -16,7 +16,7 @@ struct ResultsPane: View {
             }
             .frame(maxHeight: .infinity)
 
-            if model.offersSystemJunk || !model.currentGroups.isEmpty ||
+            if model.offersSystemJunk || (model.section == .performance ? model.selectedCount > 0 : !model.currentGroups.isEmpty) ||
                 (model.section == .applications && !model.apps.isEmpty) ||
                 (model.section == .spaceLens && (!model.spaceNodes.isEmpty || !model.spaceMarked.isEmpty)) {
                 ActionBar()
@@ -140,6 +140,19 @@ private struct GroupsList: View {
                     SystemJunkPanel()
                 }
 
+                if model.section == .performance {
+                    RunningAppsPanel()
+                    HStack {
+                        Text("Startup").font(.headline)
+                        Spacer()
+                        Button("Open Login Items ↗") {
+                            if let url = URL(string: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension") {
+                                NSWorkspace.shared.open(url)
+                            }
+                        }.buttonStyle(GlassButton())
+                    }
+                    .padding(.top, 8)
+                }
                 if model.currentGroups.isEmpty {
                     switch model.section {
                     case .duplicates: EmptyResult(text: "No duplicates found")
@@ -150,7 +163,7 @@ private struct GroupsList: View {
                 }
 
                 if model.currentGroups.contains(where: { group in
-                    group.items.contains { !$0.url.path.hasPrefix("/loginitem/") }
+                    !group.isBackgroundHelpers && group.items.contains { !$0.url.path.hasPrefix("/loginitem/") }
                 }) {
                     Label("Right-click a file for Quick Look or to keep it unchecked on future scans.",
                           systemImage: "cursorarrow.click")
@@ -162,8 +175,15 @@ private struct GroupsList: View {
                 }
 
                 ForEach(model.currentGroups) { group in
-                    GroupRow(group: group)
-                        .disabled(group.isAppCache && model.pendingCacheReview != nil)
+                    if group.isBackgroundHelpers {
+                        BackgroundHelpersPanel(items: group.items)
+                    } else if model.section == .performance && group.items.isEmpty {
+                        Text(group.note ?? "No login items found").font(.callout)
+                            .foregroundStyle(.white.opacity(0.74)).frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        GroupRow(group: group)
+                            .disabled(group.isAppCache && model.pendingCacheReview != nil)
+                    }
                 }
 
                 if model.section == .smartCare {
@@ -217,7 +237,7 @@ private struct GroupRow: View {
                     Button("Compare") { comparing = true }.buttonStyle(.plain)
                         .font(.system(size: 12, weight: .semibold)).foregroundStyle(model.section.accent)
                 }
-                Text(group.items.isEmpty ? "" : "\(group.items.count) items")
+                Text(group.items.isEmpty ? "" : group.items.count == 1 ? "1 item" : "\(group.items.count) items")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.white.opacity(0.45))
 
@@ -290,8 +310,10 @@ private struct ItemRow: View {
                         .foregroundStyle(.white.opacity(0.45))
                         .lineLimit(1)
                 }
-                Text(FileExplainer.explain(item.url).risk.label)
-                    .font(.system(size: 10)).foregroundStyle(.white.opacity(0.5))
+                if !item.url.path.hasPrefix("/loginitem/") {
+                    Text(FileExplainer.explain(item.url).risk.label)
+                        .font(.system(size: 10)).foregroundStyle(.white.opacity(0.5))
+                }
                 if !item.selected && model.selectionMemory.remembers(item) {
                     Text("Remembered · select to forget").font(.system(size: 11))
                         .foregroundStyle(.white.opacity(0.72))
@@ -311,40 +333,42 @@ private struct ItemRow: View {
                     .foregroundStyle(.orange.opacity(0.95))
             }
 
-            Text(item.size > 0 ? (item.sizeIsEstimated ? "≈ " : "") + formatBytes(item.size) : "")
-                .font(.system(size: 12.5))
-                .foregroundStyle(.white.opacity(0.75))
-                .frame(width: 86, alignment: .trailing)
-                .monospacedDigit()
+            if !item.url.path.hasPrefix("/loginitem/") {
+                Text(item.size > 0 ? (item.sizeIsEstimated ? "≈ " : "") + formatBytes(item.size) : "")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.white.opacity(0.75))
+                    .frame(width: 86, alignment: .trailing)
+                    .monospacedDigit()
 
-            Button {
-                explaining = true
-            } label: {
-                Image(systemName: "questionmark.circle")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.white.opacity(hovering ? 0.8 : 0.28))
-            }
-            .buttonStyle(.plain)
-            .help("What is this?")
-            .popover(isPresented: $explaining, arrowEdge: .bottom) {
-                ExplanationPopover(
-                    explanation: FileExplainer.explain(
-                        item.url,
-                        isOwnerInstalled: ownerRemoved ? false : nil,
-                        permanent: item.permanentDelete || model.deletePermanently
+                Button {
+                    explaining = true
+                } label: {
+                    Image(systemName: "questionmark.circle")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.white.opacity(hovering ? 0.8 : 0.28))
+                }
+                .buttonStyle(.plain)
+                .help("What is this?")
+                .popover(isPresented: $explaining, arrowEdge: .bottom) {
+                    ExplanationPopover(
+                        explanation: FileExplainer.explain(
+                            item.url,
+                            isOwnerInstalled: ownerRemoved ? false : nil,
+                            permanent: item.permanentDelete || model.deletePermanently
+                        )
                     )
-                )
-            }
+                }
 
-            Button {
-                NSWorkspace.shared.activateFileViewerSelecting([item.url])
-            } label: {
-                Image(systemName: "arrow.up.forward.app")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.white.opacity(hovering ? 0.8 : 0.28))
+                Button {
+                    NSWorkspace.shared.activateFileViewerSelecting([item.url])
+                } label: {
+                    Image(systemName: "arrow.up.forward.app")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.white.opacity(hovering ? 0.8 : 0.28))
+                }
+                .buttonStyle(.plain)
+                .help("Reveal in Finder")
             }
-            .buttonStyle(.plain)
-            .help("Reveal in Finder")
         }
         .padding(.trailing, 16)
         .padding(.vertical, 8)
@@ -567,21 +591,22 @@ private struct SystemJunkPanel: View {
 /// One-click chores that need no admin password. Anything requiring sudo is left out
 /// rather than shipped as a button that quietly fails.
 private struct MaintenancePanel: View {
+    @State private var expanded = false
     @Environment(AppModel.self) private var model
 
     var body: some View {
         VStack(alignment: .leading, spacing: 11) {
-            HStack(spacing: 9) {
-                Image(systemName: "wrench.and.screwdriver.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(model.section.accent)
-                Text("Maintenance Tasks")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.white)
-                Spacer()
-            }
-
-            ForEach(Array(model.maintenance.enumerated()), id: \.element.id) { index, task in
+            Button { expanded.toggle() } label: {
+                HStack {
+                    Label("Maintenance Tasks", systemImage: "wrench.and.screwdriver.fill")
+                        .font(.headline)
+                    Spacer()
+                    if model.maintenance.contains(where: { $0.running }) { ProgressView().controlSize(.small) }
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                }
+                .contentShape(Rectangle())
+            }.buttonStyle(.plain)
+            ForEach(Array((expanded ? model.maintenance : []).enumerated()), id: \.element.id) { index, task in
                 HStack(spacing: 12) {
                     Image(systemName: task.icon)
                         .font(.system(size: 13))

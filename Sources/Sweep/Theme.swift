@@ -51,7 +51,7 @@ enum Section: String, CaseIterable, Identifiable {
         switch self {
         case .smartCare:    return "Checks junk, leftovers, startup items, duplicates and big files in one pass."
         case .cleanup:      return "Caches, logs and build leftovers you will never miss."
-        case .performance:  return "Stop things you never asked for from launching behind your back."
+        case .performance:  return "Compare running apps and choose what starts when you log in."
         case .duplicates:   return "The same file saved four times, found and matched byte for byte."
         case .applications: return "See which apps are biggest, and remove them cleanly."
         case .largeFiles:   return "The huge, forgotten files sitting in your home folder."

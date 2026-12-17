@@ -7,6 +7,14 @@ enum OldProjectFiles {
         ".build": ["Package.swift"],
         "target": ["Cargo.toml"],
         "Pods": ["Podfile"],
+        "deps": ["mix.lock"],
+        ".dart_tool": ["pubspec.yaml"],
+        ".next": ["next.config.js", "next.config.mjs", "next.config.ts"],
+        ".nuxt": ["nuxt.config.ts", "nuxt.config.js"],
+        ".svelte-kit": ["svelte.config.js", "svelte.config.ts"],
+        ".pytest_cache": ["pytest.ini", "pyproject.toml", "setup.cfg"],
+        ".mypy_cache": ["mypy.ini", "pyproject.toml"],
+        ".ruff_cache": ["ruff.toml", "pyproject.toml"],
         ".venv": ["pyproject.toml", "requirements.txt"],
         "venv": ["pyproject.toml", "requirements.txt"]
     ]
@@ -23,6 +31,8 @@ enum OldProjectFiles {
     /// What brings the folder back. Nothing rebuilds these by itself, so say what does.
     static let restoreCommand: [String: String] = [
         "node_modules": "npm install", ".build": "swift build", "target": "cargo build",
+        "deps": "mix deps.get", ".dart_tool": "dart pub get", ".next": "next build", ".nuxt": "nuxt build",
+        ".svelte-kit": "svelte-kit sync", ".pytest_cache": "pytest", ".mypy_cache": "mypy", ".ruff_cache": "ruff",
         "Pods": "pod install", ".venv": "pip install", "venv": "pip install"
     ]
 
@@ -31,7 +41,7 @@ enum OldProjectFiles {
         return "Untouched for \(months) month\(months == 1 ? "" : "s") · \(restoreCommand[folder] ?? "a rebuild") brings it back"
     }
 
-    // No persisted data. Keep at most 1,000 result rows and six candidates per project.
+    // No persisted data. Keep at most 1,000 result rows.
     static let itemLimit = 1_000
 
     static func scan(home: URL, deadline: Date, now: Date = Date()) -> [ScanItem] {
@@ -62,7 +72,7 @@ enum OldProjectFiles {
             }
         }
 
-        for name in ["Developer", "Documents", "Desktop", "Projects"] {
+        for name in ["Developer", "Documents", "Desktop", "Projects", "Code", "Repos", "src"] {
             guard !stopped() else { break }
             let root = home.appendingPathComponent(name)
             guard FileSnapshot.read(root)?.isDirectory == true,
@@ -75,7 +85,7 @@ enum OldProjectFiles {
                 if stopped() { break }
                 guard let snapshot = FileSnapshot.read(project) else { walker.skipDescendants(); continue }
                 guard snapshot.isDirectory else { walker.skipDescendants(); continue }
-                if proofFiles[project.lastPathComponent] != nil || SafetyList.blocksTraversal(project) {
+                if (proofFiles[project.lastPathComponent] != nil && hasProof(project.lastPathComponent, in: project.deletingLastPathComponent())) || SafetyList.blocksTraversal(project) {
                     walker.skipDescendants()
                     continue
                 }

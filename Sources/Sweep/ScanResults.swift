@@ -20,7 +20,7 @@ enum ScanResults {
 
     /// Only junk starts selected in the combined scan. Keep each tool's own defaults intact.
     static func smartCare(junk: [ScanGroup], startup: [ScanGroup], duplicates: [ScanGroup]) -> [ScanGroup] {
-        let review = (startup + duplicates).map { group in
+        let review = (startup.filter { !$0.isBackgroundHelpers } + duplicates).map { group in
             var copy = group
             for index in copy.items.indices { copy.items[index].selected = false }
             if copy.duplicateKind != nil { copy.expanded = false }

@@ -6,6 +6,9 @@ struct MemoryHog: Identifiable, Equatable {
     var name: String
     var bytes: Int64
     var bundleURL: URL?
+    var cpu: Double = 0
+    var helpers = 0
+    var launched: Date?
     var growth: MemoryGrowth.Change? = nil
 }
 
@@ -260,7 +263,7 @@ final class MemoryMonitor {
         let visible = NSWorkspace.shared.runningApplications
             .filter { $0.activationPolicy == .regular && !$0.isTerminated }
             .map { MemoryHog(id: $0.processIdentifier, name: $0.localizedName ?? "Unknown",
-                bytes: 0, bundleURL: $0.bundleURL) }
+                bytes: 0, bundleURL: $0.bundleURL, launched: $0.launchDate) }
         pendingRefresh = Task {
             var latest = await Task.detached(priority: .utility) { Self.currentHogs(visible) }.value
             let now = Date()
@@ -351,8 +354,16 @@ final class MemoryMonitor {
         return false
     }
 
+    func runningApp(_ hog: MemoryHog) -> NSRunningApplication? {
+        guard hog.id != getpid(), let app = NSRunningApplication(processIdentifier: hog.id),
+              app.activationPolicy == .regular, !app.isTerminated, app.bundleURL == hog.bundleURL,
+              app.launchDate == hog.launched, app.bundleIdentifier != "com.apple.finder" else { return nil }
+        return app
+    }
+
     func quit(_ hog: MemoryHog) {
-        NSRunningApplication(processIdentifier: hog.id)?.terminate()
+        guard let app = runningApp(hog) else { return }
+        app.terminate()
         lastWarned[hog.id] = nil
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
             self?.refresh()
@@ -365,16 +376,20 @@ final class MemoryMonitor {
     /// dozens of helper processes, so an app is only measured honestly by summing its whole tree.
     private nonisolated static func currentHogs(_ visible: [MemoryHog]) -> [MemoryHog] {
         let table = processTable()
+        let roots = Set(visible.map(\.id))
         return visible.compactMap { app in
-            let bytes = subtreeMemory(of: app.id, in: table)
+            let (bytes, cpu, helpers) = table.usage(app.id, excluding: roots)
             guard bytes > 0 else { return nil }
             var result = app
             result.bytes = bytes
+            result.cpu = cpu
+            result.helpers = helpers
             return result
         }.sorted { $0.bytes > $1.bytes }
     }
 
-    private struct ProcessTable {
+    struct ProcessTable {
+        var cpu: [pid_t: Double] = [:]
         var rss: [pid_t: Int64] = [:]
         var children: [pid_t: [pid_t]] = [:]
     }
@@ -383,7 +398,8 @@ final class MemoryMonitor {
     private nonisolated static func processTable() -> ProcessTable {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/ps")
-        process.arguments = ["-Ao", "pid=,ppid=,rss="]
+        process.arguments = ["-Ao", "pid=,ppid=,rss=,pcpu="]
+        process.environment = ["LC_ALL": "C"]
 
         let pipe = Pipe()
         process.standardOutput = pipe
@@ -393,30 +409,35 @@ final class MemoryMonitor {
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
 
-        var table = ProcessTable()
+        return ProcessTable(data)
+    }
+}
+
+extension MemoryMonitor.ProcessTable {
+    init(_ data: Data) {
+        self.init()
         for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
-            let parts = line.split(separator: " ", omittingEmptySubsequences: true)
-            guard parts.count >= 3,
-                  let pid = pid_t(parts[0]),
-                  let ppid = pid_t(parts[1]),
-                  let kb = Int64(parts[2]) else { continue }
-            table.rss[pid] = kb * 1024
-            table.children[ppid, default: []].append(pid)
+            let parts = line.split(whereSeparator: { $0.isWhitespace })
+            guard parts.count == 4, let pid = pid_t(parts[0]), let ppid = pid_t(parts[1]),
+                  let kb = Int64(parts[2]), kb >= 0, kb <= Int64.max / 1024 else { continue }
+            rss[pid] = kb * 1024
+            cpu[pid] = Double(parts[3]) ?? 0
+            children[ppid, default: []].append(pid)
         }
-        return table
     }
 
-    /// A process plus every descendant, guarding against the cycles a malformed table could imply.
-    private nonisolated static func subtreeMemory(of root: pid_t, in table: ProcessTable) -> Int64 {
-        var total: Int64 = 0
+    // A separately visible child app owns its own helpers. Count each process once.
+    func usage(_ root: pid_t, excluding roots: Set<pid_t>) -> (Int64, Double, Int) {
+        var bytes: Int64 = 0
+        var load = 0.0
         var seen = Set<pid_t>()
         var stack = [root]
-
         while let pid = stack.popLast() {
-            guard seen.insert(pid).inserted else { continue }
-            total += table.rss[pid] ?? 0
-            stack.append(contentsOf: table.children[pid] ?? [])
+            guard pid == root || !roots.contains(pid), seen.insert(pid).inserted else { continue }
+            bytes += rss[pid] ?? 0
+            load += cpu[pid] ?? 0
+            stack.append(contentsOf: children[pid] ?? [])
         }
-        return total
+        return (bytes, load, seen.count - 1)
     }
 }
